@@ -1,0 +1,27 @@
+:root { --bg: #f6f6f4; --card: #fff; --text: #1b1b1b; --muted: #66655f; --line: #e5e5e1; --accent: #1f6feb; --me: #eef3ff;
+  color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111; --card: #1a1a1a; --text: #eee; --muted: #a3a29d; --line: #2c2c2c;
+  --accent: #6b9bff; --me: #1d2740; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 16px; }
+h1 { margin: 0; font-size: 24px; } h2 { margin: 0 0 4px; font-size: 16px; }
+.sub, .foot, .status { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+.phone, .demo { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px;
+  padding: 8px 14px; cursor: pointer; min-height: 40px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: .5; cursor: default; }
+button[aria-pressed="true"] { background: #d93025; border-color: #d93025; color: #fff; }
+.tts { margin-left: auto; font-size: 13px; color: var(--muted); }
+.log { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 8px; min-height: 120px; max-height: 50vh; overflow: auto; }
+.log li { padding: 8px 12px; border-radius: 10px; max-width: 85%; border: 1px solid var(--line); }
+.log li.caller { justify-self: end; background: var(--me); }
+.log li.receptionist { justify-self: start; }
+.log li .who { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.log li.event { justify-self: center; border: 0; color: var(--muted); font-size: 13px; }
+.say { display: flex; gap: 8px; }
+.say input { flex: 1; min-width: 0; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--card); color: var(--text); }
+.scripts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
