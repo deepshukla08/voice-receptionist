@@ -186,3 +186,6 @@ button, input { font: inherit; color: inherit; }
 @media (max-width: 480px) { .samples .hint { display: none; } }
 .debug { position: fixed; right: 12px; bottom: 12px; width: 420px; max-height: 40vh; overflow: auto; margin: 0; padding: 10px; z-index: 30;
   background: rgba(0,0,0,.85); color: #d7ffd7; font: 11px/1.45 ui-monospace, Menlo, monospace; border-radius: 8px; white-space: pre-wrap; }
+.call-head .right { display: inline-flex; gap: 12px; align-items: center; }
+.micstat { color: var(--faint); }
+.call[data-state="idle"] .micstat, .call[data-state="ended"] .micstat, .call.demo .micstat { display: none; }

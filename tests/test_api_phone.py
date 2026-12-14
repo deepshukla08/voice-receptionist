@@ -32,13 +32,9 @@ def test_health_and_page(client):
     assert len(client.get("/api/demo-calls").json()) == 4
 
 
-def test_page_is_cross_origin_isolated(client):
-    # the in-browser voice model needs SharedArrayBuffer (several CPU threads), which needs these two headers
-    for path in ("/", "/static/tts-worker.js"):
-        r = client.get(path)
-        assert r.headers["cross-origin-opener-policy"] == "same-origin"
-        assert r.headers["cross-origin-embedder-policy"] == "credentialless"
-    assert "cross-origin-embedder-policy" not in client.get("/health").headers
+def test_page_is_not_cross_origin_isolated(client):
+    # removed while the speech recogniser heard nothing in real use: the page stays like the version that worked
+    assert "cross-origin-embedder-policy" not in client.get("/").headers
 
 
 def test_call_over_http(client):

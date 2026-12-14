@@ -106,16 +106,6 @@ def create_app(biz: business.Business | None = None, db_path: str | None = None,
     app = FastAPI(title="voice-receptionist")
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
-    @app.middleware("http")
-    async def isolate(request: Request, call_next: Callable[[Request], Any]) -> Response:
-        # Cross-origin isolation lets the in-browser voice model use several CPU threads (SharedArrayBuffer).
-        # "credentialless" still allows the CDN script and model files, which are fetched without cookies.
-        resp: Response = await call_next(request)
-        if request.url.path == "/" or request.url.path.startswith("/static/"):
-            resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-            resp.headers["Cross-Origin-Embedder-Policy"] = "credentialless"
-        return resp
-
     @app.get("/")
     def index() -> FileResponse:
         return FileResponse(STATIC / "index.html")

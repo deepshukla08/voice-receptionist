@@ -86,28 +86,14 @@ async function api(path, body) {
   return r.json();
 }
 
-// ---------- microphone level (for the orb only) ----------
-let micStream = null, micAnalyser = null, micBuf = null;
-async function openMicMeter() {
-  try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-    const src = voice.ctx.createMediaStreamSource(micStream);
-    micAnalyser = voice.ctx.createAnalyser();
-    micAnalyser.fftSize = 512;
-    src.connect(micAnalyser);
-    micBuf = new Uint8Array(micAnalyser.fftSize);
-    return true;
-  } catch (e) {
-    return e && e.name === 'NotAllowedError' ? 'blocked' : false;
-  }
-}
-function closeMicMeter() { micStream?.getTracks().forEach((t) => t.stop()); micStream = micAnalyser = null; }
+// ---------- orb level while listening ----------
+// The page does not open the microphone itself (a second capture can starve the browser's speech recogniser):
+// the orb moves when the recogniser reports sound or words.
+let lastHeard = 0, soundOn = false;
 function micLevel() {
-  if (!micAnalyser) return 0;
-  micAnalyser.getByteTimeDomainData(micBuf);
-  let sum = 0;
-  for (const v of micBuf) { const x = (v - 128) / 128; sum += x * x; }
-  return Math.min(1, Math.sqrt(sum / micBuf.length) * 6);
+  const since = Date.now() - lastHeard;
+  if (since < 450) return 0.35 + 0.25 * Math.sin(Date.now() / 90);
+  return soundOn ? 0.12 : 0;
 }
 let smooth = 0;
 function animate() {
@@ -137,11 +123,22 @@ function recStart() {
   if (!Rec || !call || call.mode !== 'live' || call.muted || rec || call.state === 'ended') return;
   const r = new Rec();
   r.lang = 'en-IN'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
-  r.onresult = (ev) => { if (ev.target === rec) { results = ev.results; update(); } };
+  r.onresult = (ev) => { if (ev.target === rec) { results = ev.results; lastHeard = Date.now(); update(); } };
+  r.onaudiostart = () => { dbg('mic audio started'); micStatus('Mic on'); };
+  r.onsoundstart = () => { soundOn = true; dbg('sound'); };
+  r.onsoundend = () => { soundOn = false; };
+  r.onspeechstart = () => { dbg('speech detected'); micStatus('Hearing you'); };
+  r.onspeechend = () => micStatus('Mic on');
   r.onerror = (ev) => {
     dbg('rec error ' + ev.error);
     if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') micBlocked();
-    else if (ev.error === 'network') addTurn('event', 'Speech recognition needs an internet connection. You can type instead.', 'err');
+    else if (ev.error === 'network') {
+      addTurn('event', 'Speech recognition is not available (needs internet, and Google Chrome or Edge: Brave, Arc and Opera do not support it). You can type instead.', 'err');
+      micStatus('Speech service unavailable');
+    } else if (ev.error === 'audio-capture') {
+      addTurn('event', 'No microphone found. Check the input device in System Settings > Sound, or type instead.', 'err');
+      micStatus('No microphone');
+    }
   };
   r.onend = () => {
     if (rec !== r) return;
@@ -162,6 +159,8 @@ function recStop() {
   results = []; consumed = 0; speakFrom = 0; verdicts.clear(); carry = '';
   if (r) { try { r.abort(); } catch (_) {} }
 }
+
+function micStatus(t) { const m = document.getElementById('micstat'); if (m) m.textContent = t; }
 
 function echoRefNow() { return voice.saying || (Date.now() < echoUntil ? echoRef : ''); }
 
@@ -283,7 +282,6 @@ async function startCall(mode = 'live', title = '') {
   setState('ringing');
   el.timer.textContent = '0:00';
 
-  const mic = mode === 'live' ? openMicMeter() : Promise.resolve(true);
   const open = api('/api/calls');
   open.catch(() => {});
   open.then((d) => voice.prepare(d.reply), () => {}); // make her first words while the phone rings
@@ -300,14 +298,10 @@ async function startCall(mode = 'live', title = '') {
   clearInterval(timerId);
   timerId = setInterval(() => { if (call?.t0) el.timer.textContent = formatClock((Date.now() - call.t0) / 1000); }, 500);
   if (mode === 'live') {
-    const ok = await mic;
-    if (call !== mine) return;
     if (!Rec) {
       addTurn('event', 'This browser cannot recognise speech (try Chrome or Edge). Type your side of the call below.', 'err');
       call.muted = true; el.mute.setAttribute('aria-pressed', 'true');
       el.say.hidden = false; el.kbd.setAttribute('aria-pressed', 'true');
-    } else if (ok === 'blocked') {
-      micBlocked();
     } else {
       recStart();
     }
@@ -321,7 +315,6 @@ function endCall(silent = false) {
   const c = call;
   voice.cancel();
   recStop();
-  closeMicMeter();
   clearInterval(timerId);
   c.state = 'ended';
   el.call.dataset.state = 'ended';
