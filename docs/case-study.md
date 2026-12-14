@@ -7,7 +7,8 @@ can promise a slot that is taken or a price that is wrong.
 
 ## What I built
 A receptionist that answers FAQs, books, reschedules and cancels appointments and hands over to a person, through
-a browser page (speech via the Web Speech API) or a phone line (a Twilio adapter, ready but not connected to an
+a hands-free browser call (natural Kokoro voice running on the device, barge-in, short fillers while it looks
+things up) or a phone line (a Twilio adapter, ready but not connected to an
 account).
 
 ## How it works

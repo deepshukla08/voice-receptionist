@@ -1,107 +1,414 @@
-// Demo page. All text is inserted with textContent (never innerHTML).
-(() => {
-  const $ = (s) => document.querySelector(s);
-  const log = $('#log'), text = $('#text'), sendBtn = $('#say button'), mic = $('#mic'), status = $('#status');
-  let callId = null, busy = false;
-  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const tts = 'speechSynthesis' in window;
+// Call page: a hands-free phone call with the receptionist.
+// States: idle → ringing → speaking ⇄ listening → thinking → speaking … → ended. "muted" while the mic is off.
+// The mic stays open while she talks so the caller can cut in (barge-in); what the mic hears that matches her own
+// words is treated as echo and ignored. All text goes into the page with textContent (never innerHTML).
+import { Voice } from './voice.js';
+import { pickFiller, isEcho, formatClock } from './voice-core.js';
 
-  function add(who, msg) {
-    const li = document.createElement('li');
-    li.className = who;
-    if (who !== 'event') {
-      const w = document.createElement('span');
-      w.className = 'who';
-      w.textContent = who === 'caller' ? 'Caller' : 'Receptionist';
-      li.append(w);
+const $ = (s) => document.querySelector(s);
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const END_OF_TURN_MS = 750;   // silence after a final result before we answer
+const STILL_TALKING_MS = 1300; // same, when the browser has not finalised the words yet
+const ECHO_TAIL_MS = 1500;    // after she stops, her last words can still arrive from the recogniser
+
+const el = {
+  call: $('#call'), stateLabel: $('#state-label'), timer: $('#timer'), orb: $('#orb'), headline: $('#headline'),
+  sub: $('#sub'), caption: $('#caption'), start: $('#start'), mute: $('#mute'), hang: $('#hang'), kbd: $('#kbd'),
+  say: $('#say'), text: $('#text'), summary: $('#summary'), again: $('#again'), log: $('#log'), empty: $('#empty'), turns: $('#turns'), scripts: $('#scripts'), engine: $('#engine'),
+};
+
+const voice = new Voice(showEngine);
+let call = null;        // {id, mode: 'live'|'demo', state, t0, muted, lastFiller, turns, outcome}
+let timerId = 0;
+
+// ---------- UI helpers ----------
+const LABELS = { idle: 'Ready', ringing: 'Calling…', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking',
+  muted: 'Muted', ended: 'Call ended' };
+const HINTS = {
+  listening: 'Go ahead, I\'m listening.',
+  thinking: 'One moment…',
+  speaking: 'Talk any time to interrupt.',
+  muted: 'Your microphone is off. Unmute to talk, or type.',
+  ringing: 'Connecting you to the front desk…',
+};
+
+function setState(s) {
+  if (!call) return;
+  call.state = s;
+  el.call.dataset.state = s;
+  el.stateLabel.textContent = LABELS[s] || s;
+  if (call.mode === 'live' && HINTS[s]) el.sub.textContent = HINTS[s];
+  if (call.mode === 'demo' && s !== 'ended') el.sub.textContent = 'Sample call · a scripted caller talks to the real engine';
+}
+
+function showEngine({ engine, loading, pct, error, device }) {
+  const t = el.engine.querySelector('.txt');
+  if (loading) { el.engine.dataset.s = 'loading'; t.textContent = `Natural voice · loading ${pct || 0}%`; }
+  else if (engine === 'natural') { el.engine.dataset.s = 'natural'; t.textContent = 'Natural voice · ' + (device === 'webgpu' ? 'GPU' : 'CPU'); }
+  else if (engine === 'system') { el.engine.dataset.s = 'system'; t.textContent = 'System voice'; }
+  else { el.engine.dataset.s = 'none'; t.textContent = 'No voice in this browser'; }
+  el.engine.title = error ? `Natural voice unavailable (${error}); using the browser's voice.` :
+    engine === 'natural' ? `Kokoro neural voice, running on this device (${device === 'webgpu' ? 'graphics card' : 'processor'})` : 'The browser\'s own voice';
+}
+
+function addTurn(who, text, extra = '') {
+  el.empty.hidden = true;
+  const li = document.createElement('li');
+  li.className = who + (extra ? ' ' + extra : '');
+  if (who === 'event') li.textContent = text;
+  else {
+    const w = document.createElement('span');
+    w.className = 'who';
+    w.textContent = who === 'caller' ? (call?.mode === 'demo' ? 'Caller (sample)' : 'You') : 'Receptionist';
+    const b = document.createElement('span');
+    b.className = 'bubble';
+    b.textContent = text;
+    li.append(w, b);
+  }
+  el.log.append(li);
+  el.log.scrollTop = el.log.scrollHeight;
+  if (call && who !== 'event') { call.turns++; el.turns.textContent = `${call.turns} turn${call.turns === 1 ? '' : 's'}`; }
+  return li;
+}
+
+function fmtStart(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || '');
+  if (!m) return '';
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  const day = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  return `${day}, ${m[4]}:${m[5]}`;
+}
+
+async function api(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'HTTP ' + r.status);
+  return r.json();
+}
+
+// ---------- microphone level (for the orb only) ----------
+let micStream = null, micAnalyser = null, micBuf = null;
+async function openMicMeter() {
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const src = voice.ctx.createMediaStreamSource(micStream);
+    micAnalyser = voice.ctx.createAnalyser();
+    micAnalyser.fftSize = 512;
+    src.connect(micAnalyser);
+    micBuf = new Uint8Array(micAnalyser.fftSize);
+    return true;
+  } catch (e) {
+    return e && e.name === 'NotAllowedError' ? 'blocked' : false;
+  }
+}
+function closeMicMeter() { micStream?.getTracks().forEach((t) => t.stop()); micStream = micAnalyser = null; }
+function micLevel() {
+  if (!micAnalyser) return 0;
+  micAnalyser.getByteTimeDomainData(micBuf);
+  let sum = 0;
+  for (const v of micBuf) { const x = (v - 128) / 128; sum += x * x; }
+  return Math.min(1, Math.sqrt(sum / micBuf.length) * 6);
+}
+let smooth = 0;
+function animate() {
+  let target = 0;
+  if (voice.speaking) target = voice.level(); // her answers and the quick "let me check" fillers
+  else if (call?.state === 'listening' && !call.muted) target = micLevel();
+  smooth += (target - smooth) * 0.35;
+  el.orb.style.setProperty('--lvl', smooth.toFixed(3));
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+// ---------- speech recognition (hands-free) ----------
+let rec = null, seen = 0, ignoreBefore = 0, endTimer = 0, echoRef = '', echoUntil = 0;
+
+function recStart() {
+  if (!Rec || !call || call.mode !== 'live' || call.muted || rec || call.state === 'ended') return;
+  const r = new Rec();
+  r.lang = 'en-IN'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
+  r.onresult = onResult;
+  r.onerror = (ev) => {
+    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') micBlocked();
+    else if (ev.error === 'network') addTurn('event', 'Speech recognition needs an internet connection. You can type instead.', 'err');
+  };
+  r.onend = () => {
+    if (rec !== r) return;
+    rec = null;
+    // Chrome ends continuous recognition after a stretch of silence: reopen it while the call is live
+    if (call && call.mode === 'live' && !call.muted && call.state !== 'ended') setTimeout(recStart, 120);
+  };
+  rec = r; seen = 0; ignoreBefore = 0;
+  try { r.start(); } catch (_) { rec = null; }
+}
+function recStop() {
+  const r = rec;
+  rec = null;
+  clearTimeout(endTimer);
+  if (r) { try { r.abort(); } catch (_) {} }
+}
+
+function onResult(ev) {
+  if (!call || ev.target !== rec) return;
+  seen = ev.results.length;
+  if (call.state === 'thinking' || call.state === 'ringing') { ignoreBefore = seen; return; }
+  const ref = voice.saying || (Date.now() < echoUntil ? echoRef : '');
+  let fin = '', interim = '', first = -1;
+  for (let i = ignoreBefore; i < ev.results.length; i++) {
+    const seg = ev.results[i][0].transcript.trim();
+    if (!seg) continue;
+    if (ref && isEcho(seg, ref)) { if (ev.results[i].isFinal && first < 0) ignoreBefore = i + 1; continue; }
+    if (first < 0) first = i;
+    if (ev.results[i].isFinal) fin += seg + ' '; else interim += seg + ' ';
+  }
+  const heard = (fin + interim).trim();
+  if (!heard) return;
+  if (call.state === 'speaking') {
+    if (heard.split(/\s+/).length < 2) return; // one word while she talks is more likely noise than a real interruption
+    voice.cancel();
+    el.log.lastElementChild?.classList.add('cut');
+    if (first > ignoreBefore) ignoreBefore = first;
+    setState('listening');
+  }
+  if (call.state !== 'listening') return;
+  el.caption.textContent = heard;
+  clearTimeout(endTimer);
+  endTimer = setTimeout(() => commit(heard), interim ? STILL_TALKING_MS : END_OF_TURN_MS);
+}
+
+function commit(text) {
+  if (!call || call.state !== 'listening') return;
+  clearTimeout(endTimer);
+  ignoreBefore = seen;
+  el.caption.textContent = '';
+  turn(text);
+}
+
+function micBlocked() {
+  if (!call) return;
+  recStop();
+  call.muted = true;
+  el.mute.setAttribute('aria-pressed', 'true');
+  el.say.hidden = false; el.kbd.setAttribute('aria-pressed', 'true');
+  addTurn('event', 'Microphone blocked: allow it in the address bar, or type below.', 'err');
+  setState('muted');
+}
+
+// ---------- the conversation ----------
+async function turn(text, alreadyShown = false) {
+  if (!call || !call.id) return;
+  if (!alreadyShown) addTurn('caller', text);
+  setState('thinking');
+  const myCall = call;
+  const req = api('/api/calls/' + encodeURIComponent(call.id) + '/say', { text });
+  req.catch(() => {});
+  // a person says "okay, let me check" while they look things up; skip it when the answer is a quick "sorry?"
+  const early = await Promise.race([req.then((d) => d, () => null), new Promise((r) => setTimeout(() => r(undefined), 250))]);
+  if (call !== myCall) return;
+  const clarifying = early && /^(sorry|i didn't|pardon|could you)/i.test(early.reply);
+  const filler = clarifying ? null : pickFiller(text, call.lastFiller);
+  if (filler) { call.lastFiller = filler; await voice.speak(filler); }
+  else await new Promise((r) => setTimeout(r, 180)); // a beat before answering, like a person
+  let d;
+  try { d = await req; } catch (e) {
+    if (call !== myCall) return;
+    addTurn('event', e.message === 'call not found or expired' ? 'The call timed out. Start a new one.' : 'Something went wrong: ' + e.message, 'err');
+    return endCall();
+  }
+  if (call !== myCall) return;
+  addTurn('agent', d.reply);
+  const over = d.stage === 'done' || d.stage === 'handoff';
+  if (over) call.outcome = d;
+  await say(d.reply);
+  if (call !== myCall) return;
+  if (over) endCall();
+}
+
+/** Say something as the receptionist; returns false when the caller cut in. */
+async function say(text) {
+  setState('speaking');
+  ignoreBefore = seen;
+  const finished = await voice.speak(text);
+  echoRef = text; echoUntil = Date.now() + ECHO_TAIL_MS;
+  if (finished && call && call.state === 'speaking') {
+    ignoreBefore = seen;
+    setState(call.muted ? 'muted' : 'listening');
+  }
+  return finished;
+}
+
+async function startCall(mode = 'live', title = '') {
+  if (call) endCall(true);
+  voice.unlock();
+  el.log.replaceChildren();
+  el.summary.hidden = true;
+  el.say.hidden = true; el.kbd.setAttribute('aria-pressed', 'false');
+  el.mute.setAttribute('aria-pressed', 'false');
+  el.caption.textContent = '';
+  el.call.classList.toggle('demo', mode === 'demo');
+  call = { id: null, mode, state: 'idle', t0: 0, muted: false, lastFiller: null, turns: 0, outcome: null };
+  const mine = call;
+  el.headline.textContent = mode === 'demo' ? title || 'Sample call' : 'On a call';
+  setState('ringing');
+  el.timer.textContent = '0:00';
+
+  const mic = mode === 'live' ? openMicMeter() : Promise.resolve(true);
+  const open = api('/api/calls');
+  open.catch(() => {});
+  open.then((d) => voice.prepare(d.reply), () => {}); // make her first words while the phone rings
+  await voice.ring(1);
+  if (call !== mine) return;
+  let d;
+  try { d = await open; } catch (e) {
+    addTurn('event', 'Could not connect: ' + e.message, 'err');
+    return endCall();
+  }
+  call.id = d.id;
+  voice.blip(660, 0.08, 0.04);
+  call.t0 = Date.now();
+  clearInterval(timerId);
+  timerId = setInterval(() => { if (call?.t0) el.timer.textContent = formatClock((Date.now() - call.t0) / 1000); }, 500);
+  if (mode === 'live') {
+    const ok = await mic;
+    if (call !== mine) return;
+    if (!Rec) {
+      addTurn('event', 'This browser cannot recognise speech (try Chrome or Edge). Type your side of the call below.', 'err');
+      call.muted = true; el.mute.setAttribute('aria-pressed', 'true');
+      el.say.hidden = false; el.kbd.setAttribute('aria-pressed', 'true');
+    } else if (ok === 'blocked') {
+      micBlocked();
+    } else {
+      recStart();
     }
-    li.append(document.createTextNode(msg));
-    log.append(li);
-    log.scrollTop = log.scrollHeight;
   }
+  addTurn('agent', d.reply);
+  await say(d.reply);
+}
 
-  function speak(msg, caller = false) {
-    return new Promise((done) => {
-      if (!tts || (!caller && !$('#speak').checked)) return done();
-      const u = new SpeechSynthesisUtterance(msg);
-      u.rate = 1.05; u.pitch = caller ? 1.3 : 1;
-      // some browsers never fire 'end' (no voice installed): never wait longer than the text could take to say
-      const t = setTimeout(done, Math.min(20000, 1500 + msg.length * 90));
-      u.onend = u.onerror = () => { clearTimeout(t); done(); };
-      speechSynthesis.speak(u);
-    });
+function endCall(silent = false) {
+  if (!call) return;
+  const c = call;
+  voice.cancel();
+  recStop();
+  closeMicMeter();
+  clearInterval(timerId);
+  c.state = 'ended';
+  el.call.dataset.state = 'ended';
+  el.stateLabel.textContent = LABELS.ended;
+  el.caption.textContent = '';
+  el.say.hidden = true;
+  call = null;
+  if (silent) return;
+  voice.blip(520, 0.12, 0.04);
+  const secs = c.t0 ? (Date.now() - c.t0) / 1000 : 0;
+  const r = c.outcome?.result || {};
+  let title = 'Call ended', detail = '';
+  if (r.action === 'handoff') { title = 'Handed to a person'; detail = 'The receptionist passed the caller to the team.'; }
+  else if (r.ref) {
+    title = { book: 'Appointment booked', reschedule: 'Appointment moved', cancel: 'Appointment cancelled' }[r.action] || 'Done';
+    detail = `${fmtStart(r.start)} · reference ${r.ref}`;
   }
+  el.headline.textContent = title;
+  el.sub.textContent = [detail, secs ? `${formatClock(secs)} call` : ''].filter(Boolean).join(' · ');
+  el.summary.hidden = false;
+  addTurn('event', `${title}${r.ref ? ' · ref ' + r.ref : ''} · ${formatClock(secs)}`);
+  setScriptsDisabled(false);
+}
 
-  async function api(path, body) {
-    const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'HTTP ' + r.status);
-    return r.json();
-  }
+// ---------- controls ----------
+el.start.addEventListener('click', () => startCall('live'));
+el.again.addEventListener('click', () => startCall('live'));
+el.hang.addEventListener('click', () => endCall());
+el.mute.addEventListener('click', () => {
+  if (!call || call.mode !== 'live' || !Rec) return;
+  call.muted = !call.muted;
+  el.mute.setAttribute('aria-pressed', String(call.muted));
+  el.mute.setAttribute('aria-label', call.muted ? 'Unmute microphone' : 'Mute microphone');
+  if (call.muted) { recStop(); el.caption.textContent = ''; if (call.state === 'listening') setState('muted'); }
+  else { recStart(); if (call.state === 'muted') setState('listening'); }
+});
+el.kbd.addEventListener('click', () => {
+  const on = el.say.hidden;
+  el.say.hidden = !on;
+  el.kbd.setAttribute('aria-pressed', String(on));
+  if (on) el.text.focus();
+});
+el.say.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const t = el.text.value.trim();
+  if (!t || !call || !call.id || call.state === 'thinking' || call.state === 'ringing') return;
+  el.text.value = '';
+  if (call.state === 'speaking') { voice.cancel(); el.log.lastElementChild?.classList.add('cut'); }
+  clearTimeout(endTimer);
+  ignoreBefore = seen;
+  el.caption.textContent = '';
+  turn(t);
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && call) endCall();
+});
 
-  function setLive(on) {
-    text.disabled = sendBtn.disabled = !on;
-    mic.disabled = !on || !Rec;
-  }
+$('#theme').addEventListener('click', () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = dark ? 'light' : 'dark';
+  try { localStorage.setItem('vr-theme', root.dataset.theme); } catch (_) {}
+});
 
-  async function start() {
-    log.replaceChildren();
-    const d = await api('/api/calls');
-    callId = d.id;
-    add('receptionist', d.reply);
-    setLive(true);
-    status.textContent = Rec ? 'Hold the mic button and speak, or type.' : 'This browser has no speech recognition: type instead.';
-    await speak(d.reply);
-  }
+// ---------- sample calls ----------
+const SAMPLE_NOTES = {
+  'Book a first visit': 'Finds a slot and books it',
+  'Prices and parking': 'Answers two FAQs',
+  'Closed day': 'Offers the next open day',
+  'Talk to a person': 'Hands over to the team',
+};
+function setScriptsDisabled(v) { el.scripts.querySelectorAll('button').forEach((b) => { b.disabled = v; }); }
 
-  async function send(msg, scripted = false) {
-    if (!callId || busy || !msg.trim()) return;
-    busy = true;
-    add('caller', msg);
-    if (scripted) await speak(msg, true);
-    try {
-      const d = await api('/api/calls/' + encodeURIComponent(callId) + '/say', { text: msg });
-      add('receptionist', d.reply);
-      if (d.stage === 'done' || d.stage === 'handoff') {
-        add('event', d.stage === 'handoff' ? 'Call handed to a person' : 'Call ended' + (d.result.ref ? ' · booking ' + d.result.ref : ''));
-        setLive(false);
-        callId = null;
-      }
-      await speak(d.reply);
-    } catch (e) {
-      add('event', 'Error: ' + e.message);
-    } finally { busy = false; }
-  }
-
-  $('#start').addEventListener('click', () => start().catch((e) => add('event', 'Error: ' + e.message)));
-  $('#say').addEventListener('submit', (ev) => { ev.preventDefault(); const m = text.value; text.value = ''; send(m); });
-
-  if (Rec) {
-    const rec = new Rec();
-    rec.lang = 'en-IN'; rec.interimResults = false; rec.maxAlternatives = 1;
-    rec.onresult = (ev) => send(ev.results[0][0].transcript);
-    rec.onerror = (ev) => { status.textContent = 'Mic: ' + ev.error; };
-    rec.onend = () => mic.setAttribute('aria-pressed', 'false');
-    const down = () => { if (tts) speechSynthesis.cancel(); mic.setAttribute('aria-pressed', 'true'); try { rec.start(); } catch (_) {} };
-    const up = () => { try { rec.stop(); } catch (_) {} };
-    mic.addEventListener('pointerdown', down);
-    mic.addEventListener('pointerup', up);
-    mic.addEventListener('pointerleave', up);
-  } else {
-    mic.title = 'Speech recognition is not available in this browser';
-  }
-
-  fetch('/api/demo-calls').then((r) => r.json()).then((list) => {
-    for (const s of list) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.textContent = '▶ ' + s.title;
-      b.addEventListener('click', async () => {
-        document.querySelectorAll('#scripts button').forEach((x) => { x.disabled = true; });
-        try {
-          await start();
-          for (const line of s.lines) { if (!callId) break; await send(line, true); }
-        } finally { document.querySelectorAll('#scripts button').forEach((x) => { x.disabled = false; }); }
-      });
-      $('#scripts').append(b);
+async function playSample(s) {
+  setScriptsDisabled(true);
+  try {
+    await startCall('demo', s.title);
+    const mine = call;
+    for (const line of s.lines) {
+      if (call !== mine || !call.id) break;
+      await new Promise((r) => setTimeout(r, 350));
+      if (call !== mine) break;
+      addTurn('caller', line);
+      el.caption.textContent = line;
+      setState('listening');
+      await voice.speak(line, 'caller');
+      if (call !== mine) break;
+      el.caption.textContent = '';
+      await turn(line, true);
     }
-  });
-})();
+  } finally { setScriptsDisabled(false); }
+}
+
+fetch('/api/demo-calls').then((r) => r.json()).then((list) => {
+  for (const s of list) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    const pl = document.createElement('span');
+    pl.className = 'pl';
+    pl.innerHTML = '<svg class="i"><use href="#i-play"/></svg>'; // static markup, no data
+    const t = document.createElement('span');
+    t.textContent = s.title;
+    const small = document.createElement('small');
+    small.textContent = SAMPLE_NOTES[s.title] || `${s.lines.length} lines`;
+    t.append(small);
+    b.append(pl, t);
+    b.addEventListener('click', () => playSample(s));
+    el.scripts.append(b);
+  }
+}).catch(() => {});
+
+fetch('/health').then((r) => r.json()).then((h) => {
+  if (!h.business) return;
+  $('#biz').textContent = h.business;
+  document.querySelector('.logo').textContent = h.business.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+  document.title = 'AI receptionist · ' + h.business;
+  el.headline.textContent = 'Call ' + h.business;
+}).catch(() => {});
+
+showEngine({ engine: voice.engine });
+// Download the natural voice in the background (one time, cached) unless the user asked to save data.
+if (!navigator.connection?.saveData) voice.loadNatural();

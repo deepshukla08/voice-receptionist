@@ -2,8 +2,8 @@
 
 An AI receptionist for a clinic or salon. It greets the caller, answers FAQs from a small config file, collects
 name + service + date/time, checks a booking calendar, books, confirms with a reference, and handles reschedule,
-cancel and "talk to a human". It runs in the browser (speech in and out with the Web Speech API, no keys) and is
-ready for a phone line through a Twilio adapter.
+cancel and "talk to a human". In the browser it is a hands-free call with a natural neural voice (no keys, no
+paid services), and it is ready for a phone line through a Twilio adapter.
 
 ![Demo page](docs/screenshots/demo-light.png)
 
@@ -27,8 +27,22 @@ the turn instead.
     uv sync
     uv run receptionist                      # http://127.0.0.1:8000, keyless (rule parser)
 
-Open the page, press **Start a call** and hold **Hold to talk** (Chrome/Edge), or type. **Demo mode** plays four
-scripted calls (booking, FAQs, a closed day with alternatives, handoff) through the real engine.
+Open the page and press **Start call** (Chrome or Edge; headphones help). It works like a phone call: talk, pause,
+and she answers; talk over her and she stops. The keyboard button lets you type instead. **Listen to a sample call**
+plays four scripted calls (booking, FAQs, a closed day with alternatives, handoff) through the real engine.
+
+### How the call feels natural
+| | |
+|---|---|
+| Voice | [Kokoro-82M](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) (Apache-2.0) runs in the browser through `kokoro-js` in a Web Worker. With WebGPU it uses the fp32 model (~325 MB, downloaded once and cached) and speaks 10x+ faster than real time; without a GPU it uses the 8-bit model (~92 MB) on CPU threads at about real time and speaks in shorter chunks. Until it has loaded (or if it cannot), the best system voice is used. |
+| Turn-taking | The browser's speech recognition runs continuously. About 0.75 s of silence after the last words ends the caller's turn (1.3 s if the words are not final yet). |
+| Barge-in | The mic stays open while she talks. Two or more words that are not her own words coming back through the speakers stop her at once. Echo is recognised by matching word pairs with what she just said. |
+| Fillers and pauses | A short "Let me check." / "Mm-hm." / "Sure." while the answer is fetched (always before a diary lookup, sometimes otherwise, never twice in a row, never before a "sorry?"), and short pauses between sentences. Fillers are synthesised in advance so they play instantly. |
+| Call feel | Ring tone, connect and hang-up tones, call timer, live caption of what you are saying, mute, end-of-call summary. |
+
+The server sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` on the
+page so the voice model can use several CPU threads. Speech recognition is the browser's own (in Chrome it uses
+Google's speech service); the page stores no audio.
 
 With a model: `RECEPTIONIST_NLU=anthropic` (default model `claude-opus-5-5`, set `RECEPTIONIST_MODEL` to change;
 credentials: `ant auth login` or `ANTHROPIC_API_KEY`) or `RECEPTIONIST_NLU=gemini` with `GEMINI_API_KEY`.
@@ -46,7 +60,8 @@ at `POST {PUBLIC_BASE_URL}/twilio/voice`, optionally `HANDOFF_NUMBER` for the hu
 configured. Call state is in memory (one process); use Redis for several workers.
 
 ## Test and lint
-    uv run pytest -q        # 69 tests: booking rules, dates, parsers (fake model clients), whole calls, API, TwiML
+    uv run pytest -q        # 70 tests: booking rules, dates, parsers (fake model clients), whole calls, API, TwiML
+    node --test tests/js    # call page logic: sentence chunks, fillers, echo detection, voice ranking
     uv run ruff check .
     uv run mypy src
 

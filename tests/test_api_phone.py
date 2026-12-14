@@ -25,9 +25,20 @@ def client(biz, tmp_path):
 def test_health_and_page(client):
     assert client.get("/health").json() == {"status": "ok", "business": "Lakeside Physio", "nlu": "rules"}
     page = client.get("/")
-    assert page.status_code == 200 and "Hold to talk" in page.text and "/static/app.js" in page.text
-    assert client.get("/static/app.js").status_code == 200
+    assert page.status_code == 200 and "Start call" in page.text and "/static/app.js" in page.text
+    assert "Hold to talk" not in page.text  # hands-free: no push-to-talk button
+    for f in ("app.js", "voice.js", "voice-core.js", "tts-worker.js", "app.css"):
+        assert client.get("/static/" + f).status_code == 200, f
     assert len(client.get("/api/demo-calls").json()) == 4
+
+
+def test_page_is_cross_origin_isolated(client):
+    # the in-browser voice model needs SharedArrayBuffer (several CPU threads), which needs these two headers
+    for path in ("/", "/static/tts-worker.js"):
+        r = client.get(path)
+        assert r.headers["cross-origin-opener-policy"] == "same-origin"
+        assert r.headers["cross-origin-embedder-policy"] == "credentialless"
+    assert "cross-origin-embedder-policy" not in client.get("/health").headers
 
 
 def test_call_over_http(client):
