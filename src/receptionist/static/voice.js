@@ -51,11 +51,23 @@ export class Voice {
       else if (m.type === 'audio') { this.pending.get(m.id)?.resolve(m); this.pending.delete(m.id); }
       else if (m.type === 'error') {
         if (m.id != null) { this.pending.get(m.id)?.reject(new Error(m.message)); this.pending.delete(m.id); }
-        else { this.worker = null; this.onChange({ engine: this.engine, error: m.message }); }
+        else this.workerFailed(m.message);
       }
     };
-    this.worker.onerror = () => { this.worker = null; this.onChange({ engine: this.engine, error: 'natural voice could not load' }); };
+    this.worker.onerror = () => this.workerFailed('natural voice stopped working');
     this.worker.postMessage({ type: 'load' });
+  }
+
+  /** The worker died or could not load: settle everything waiting on it and fall back to the system voice. */
+  workerFailed(message) {
+    const w = this.worker;
+    this.worker = null;
+    try { w?.terminate(); } catch (_) {}
+    for (const p of this.pending.values()) p.reject(new Error(message));
+    this.pending.clear();
+    this.cache.clear();
+    if (this.engine === 'natural') this.engine = 'speechSynthesis' in window ? 'system' : 'none';
+    this.onChange({ engine: this.engine, error: message });
   }
 
   /** Fillers are said before the server answers, so make them instant. */
@@ -100,6 +112,15 @@ export class Voice {
     return Math.min(1, Math.sqrt(sum / this.levels.length) * 4);
   }
 
+  /** Raw output level (RMS, 0..1) of the natural voice right now; 0 when silent or on the system voice. */
+  outRms() {
+    if (this.engine !== 'natural' || !this.analyser || !this.sources.size) return 0;
+    this.analyser.getByteTimeDomainData(this.levels);
+    let sum = 0;
+    for (const v of this.levels) { const x = (v - 128) / 128; sum += x * x; }
+    return Math.sqrt(sum / this.levels.length);
+  }
+
   get speaking() { return this.sources.size > 0 || !!this.sysSpeaking; }
 
   cancel() {
@@ -136,7 +157,8 @@ export class Voice {
     const clips = parts.map((c) => this.buffer(c.text, who));
     clips.forEach((c) => c.catch(() => {})); // a dropped clip must not surface as an unhandled rejection
     for (let i = 0; i < clips.length; i++) {
-      const buf = await clips[i];
+      // never wait forever on one clip (a stuck model): the caller falls back to the system voice
+      const buf = await Promise.race([clips[i], new Promise((_, no) => setTimeout(() => no(new Error('clip timeout')), 15000))]);
       if (token !== this.token) return;
       await this.play(buf, token);
       if (token !== this.token) return;

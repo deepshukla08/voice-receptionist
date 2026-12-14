@@ -96,8 +96,10 @@ def test_unknown_request(rec):
 @pytest.mark.parametrize("said,starts", [
     ("hello", "Hi there!"), ("Hello, hey, what's up?", "Hi there!"), ("hi there", "Hi there!"),
     ("good morning", "Hi there!"), ("hi, how are you?", "I'm doing well"), ("can you hear me?", "Yes, I can hear you"),
-    ("hello? are you there?", "Yes, I can hear you"), ("are you a robot", "I'm the AI receptionist for Lakeside Physio"),
-    ("thank you", "You're welcome"),
+    ("hello? are you there?", "Yes, I can hear you"), ("hello I'm good how are you", "I'm doing well"),
+    ("are you a robot", "I'm the AI receptionist for Lakeside Physio"),
+    ("thank you", "You're welcome"), ("hey, are you receptionist at Lakeside?", "I'm the AI receptionist"),
+    ("is this Lakeside Physio?", "I'm the AI receptionist"), ("are you the receptionist", "I'm the AI receptionist"),
 ])
 def test_small_talk_gets_a_human_answer(rec, said, starts):
     c, r = talk(rec, [said])
@@ -140,3 +142,32 @@ def test_transcript_is_kept(rec):
 def test_demo_scripts_finish(rec, script):
     c, _ = talk(rec, script["lines"])
     assert c.stage in ("done", "handoff"), c.transcript
+
+
+def test_is_this_with_a_question_is_not_small_talk(rec):
+    _, r = talk(rec, ["is this open on Sunday?"])
+    assert not r[0].startswith("I'm the AI receptionist"), r[0]
+
+
+@pytest.mark.parametrize("said", ["hello, at 3", "thanks, for 2", "is this the 3:30?", "hi, at half past four",
+                                  "is this open on Sunday?", "hi is this the massage"])
+def test_small_talk_never_swallows_a_request(said):
+    from receptionist.dialog import small_talk
+    assert small_talk(said, "Lakeside Physio") is None, said
+
+
+def test_service_words_in_the_business_name_are_not_ignored():
+    from receptionist.dialog import small_talk
+    assert small_talk("hi, massage please", "Massage Studio", frozenset({"massage"})) is None
+    assert small_talk("is this Massage Studio?", "Massage Studio", frozenset({"massage"})) == "who"
+
+
+def test_real_call_from_the_owner(rec):
+    """The transcript of a real test call (speech recognition output as it came)."""
+    c, r = talk(rec, ["hello I'm good how are you", "I would like to book an appointment", "my first assessment",
+                      "my friend", "Monday next weekend next week I mean", "930 box"])
+    assert r[0].startswith("I'm doing well")
+    assert r[3].startswith("Sorry, I didn't catch that. Which day would you like")
+    assert r[4].startswith("What time on Monday?")
+    assert r[5].startswith("Can I have your name"), r[5]
+    assert c.at is not None and (c.at.hour, c.at.minute) == (9, 30)

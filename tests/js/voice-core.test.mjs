@@ -87,3 +87,55 @@ test('while she talks, misheard echo is echo but the caller is not', async () =>
   assert.equal(isEchoWhileSpeaking('can you hear me', greeting), false);
   assert.equal(isEchoWhileSpeaking('yes', 'Shall I book it?'), false);
 });
+
+test('talk-over detector: ignores her echo and noise, fires on the caller', async () => {
+  const { TalkOverDetector } = await import('../../src/receptionist/static/voice-core.js');
+  const her = (t) => 0.1 + 0.05 * Math.sin(t / 3);
+  // her voice comes back at 40% (no echo cancellation), room noise 0.003
+  const d = new TalkOverDetector();
+  let fired = -1;
+  for (let t = 0; t < 150; t++) if (d.feed(0.003 + 0.4 * her(t), her(t))) fired = t;
+  assert.equal(fired, -1, 'her own echo must not trigger');
+  for (let t = 150; t < 220; t++) if (d.feed(0.003 + 0.4 * her(t) + 0.15, her(t)) && fired < 0) fired = t;
+  assert.ok(fired >= 150 + 15 && fired <= 150 + 17, 'fires after ~320 ms of talking, got frame ' + fired);
+  // a short cough (100 ms) does not
+  const d2 = new TalkOverDetector();
+  let f2 = false;
+  for (let t = 0; t < 100; t++) f2 = d2.feed(0.003 + 0.4 * her(t) + (t >= 50 && t < 55 ? 0.2 : 0), her(t)) || f2;
+  assert.equal(f2, false);
+  // echo cancellation working, quiet room: fires on a normal voice
+  const d3 = new TalkOverDetector();
+  let f3 = -1;
+  for (let t = 0; t < 100; t++) if (d3.feed(0.003 + (t >= 50 ? 0.05 : 0), her(t)) && f3 < 0) f3 = t;
+  assert.ok(f3 >= 65 && f3 <= 67, 'got ' + f3);
+});
+
+test('talk-over detector: delayed echo between syllables and a steady fan do not trigger', async () => {
+  const { TalkOverDetector } = await import('../../src/receptionist/static/voice-core.js');
+  // syllables: 200 ms on, 100 ms off; echo reaches the mic 80 ms late at 25% (what is left after echo cancelling)
+  const outAt = (t) => (t >= 0 && (t % 15) < 10 ? 0.12 : 0);
+  const d = new TalkOverDetector();
+  let fired = -1;
+  for (let t = 0; t < 500; t++) if (d.feed(0.003 + 0.25 * outAt(t - 4), outAt(t)) && fired < 0) fired = t;
+  assert.equal(fired, -1, 'delayed echo fired at frame ' + fired);
+  // a fan at 0.02 (above the minimum level) from the start, while she talks with pauses
+  const d2 = new TalkOverDetector();
+  let f2 = -1;
+  for (let t = 0; t < 750; t++) {
+    const o = (t % 100) < 70 ? outAt(t) : 0;
+    if (d2.feed(0.02 + 0.25 * o, o) && f2 < 0) f2 = t;
+  }
+  assert.equal(f2, -1, 'fan fired at frame ' + f2);
+});
+
+test('talk-over detector: still hears a caller over a fan', async () => {
+  const { TalkOverDetector } = await import('../../src/receptionist/static/voice-core.js');
+  const d = new TalkOverDetector();
+  let f = -1;
+  // fan 0.02 for 2 s while she talks (echo cancelled), then the caller talks at 0.05 with 100 ms gaps every 400 ms
+  for (let t = 0; t < 200; t++) {
+    const caller = t >= 100 && ((t - 100) % 20) < 15 ? 0.05 : 0;
+    if (d.feed(0.02 + caller, 0.1) && f < 0) f = t;
+  }
+  assert.ok(f > 100 && f < 125, 'got ' + f);
+});

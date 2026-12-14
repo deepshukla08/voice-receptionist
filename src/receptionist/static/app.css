@@ -112,7 +112,7 @@ button, input { font: inherit; color: inherit; }
 .btn.big { height: 48px; padding: 0 26px; border-radius: 999px; font-size: 15px; }
 .btn:disabled { opacity: .5; cursor: default; }
 .actions { margin-top: auto; padding-top: 18px; }
-.controls { margin-top: auto; padding-top: 18px; display: flex; gap: 18px; justify-content: center; }
+.controls { margin-top: auto; padding-top: 18px; display: flex; gap: 14px; justify-content: center; }
 .round { width: 56px; height: 56px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--surface);
   display: grid; place-items: center; cursor: pointer; transition: background .15s, transform .1s; }
 .round .i { width: 22px; height: 22px; }
@@ -127,7 +127,9 @@ button, input { font: inherit; color: inherit; }
 .call:not([data-state="idle"]):not([data-state="ended"]) .live-only { display: flex; }
 .call:not([data-state="idle"]):not([data-state="ended"]) .idle-only,
 .call[data-state="ended"] .idle-only { display: none; }
-.call.demo .controls #mute, .call.demo .controls #kbd { display: none; }
+.call.demo .controls #mute, .call.demo .controls #kbd, .call.demo .controls #headphones { display: none; }
+.call[data-state="speaking"]:not(.demo) .orb { cursor: pointer; }
+.call[data-state="listening"] .orb span:nth-child(2) { border-color: var(--ink); }
 
 .say { width: 100%; max-width: 420px; display: flex; gap: 8px; margin-top: 16px; }
 .say input { flex: 1; height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface); }

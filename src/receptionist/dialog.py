@@ -44,11 +44,14 @@ def _when(dt: datetime) -> str:
 _CHAT = {
     "hear": r"(can|could) you hear me|are you (still )?there|hello\?|you there",
     "how": r"how are (you|u)|how's it going|how are things|how do you do",
-    "who": r"who (is this|are you|am i (talking|speaking) to)|are you (a |an )?(robot|bot|ai|real|human|person)",
+    "who": (r"who (is this|are you|am i (talking|speaking) to)|are you (a |an )?(robot|bot|ai|real|human|person)"
+            r"|(are you|is this) (the |a )?(receptionist|reception|front desk|clinic)( (at|of|for|from))?"),
     "thanks": r"thanks|thank you|cheers",
     "hi": r"hello|hi|hey|hiya|good (morning|afternoon|evening)|what'?s up|wassup|namaste",
 }
-_FILLER = r"\b(there|so|um+|uh+|oh|ok(ay)?|yeah|yes|please|again|ma'?am|sir|madam|and|just|i|said|wanted|to|say|a|lot)\b"
+_FILLER = (r"(?<![a-z'])(i'm|im|i am|not bad|thank you|there|so|um+|uh+|oh|ok(ay)?|yeah|yes|please|again|ma'?am|sir"
+           r"|madam|and|just|i|said|wanted|to|say|a|lot|am|good|fine|great|well|doing|very|pretty|too|you)(?![a-z'])")
+_NAME = "<name>"  # stands in for the business name, which callers say in small talk ("is this Lakeside Physio?")
 SMALL_TALK = {
     "hi": "Hi there! How can I help you today?",
     "how": "I'm doing well, thanks for asking. How can I help you today?",
@@ -61,10 +64,23 @@ SMALL_TALK_MIDCALL = {"hi": "Hi, I'm here.", "how": "I'm well, thank you.", "hea
                       "who": "I'm the clinic's AI receptionist.", "thanks": "You're welcome."}
 
 
-def small_talk(text: str) -> str | None:
-    """The kind of small talk when the caller said only that ("hello, hey, what's up"), else None."""
-    t = " " + re.sub(r"[^a-z' ?]+", " ", text.lower()) + " "
+def small_talk(text: str, business_name: str = "", service_words: frozenset[str] = frozenset()) -> str | None:
+    """The kind of small talk when the caller said only that ("hello, hey, what's up"), else None.
+
+    Digits always mean a real request ("hello, at 3"). The business name is only recognised as a whole phrase or by
+    its first word ("Lakeside"), and never by a word that is also a service ("Massage Studio": "massage")."""
+    t = " " + re.sub(r"[^a-z0-9' ?]+", " ", text.lower()) + " "
+    if re.search(r"[0-9]", t):
+        return None
+    words = business_name.lower().split()
+    first = [w for w in words[:1] if w not in service_words]
+    for phrase in ([" ".join(words)] if len(words) > 1 else []) + first:
+        t = re.sub(r"(?<![a-z])(?:(?:at|of|for|from|the) )?" + re.escape(phrase) + r"(?![a-z])", f" {_NAME} ", t)
+    named = _NAME in t
+    t = t.replace(_NAME, " ")
     found = [k for k, pat in _CHAT.items() if re.search(r"(?<![a-z])(" + pat + r")(?![a-z])", t)]
+    if not found and named and re.fullmatch(r"\s*((hi|hello|hey) )?\s*is this\s*\?*\s*", t):
+        return "who"  # "is this Lakeside Physio?"
     if not found:
         return None
     rest = t
@@ -76,9 +92,20 @@ def small_talk(text: str) -> str | None:
     return found[0]
 
 
+REPHRASE = {
+    "service": "Would you like a first assessment, a follow-up session or a sports massage?",
+    "date": "Which day would you like to come in? For example, Monday, or tomorrow.",
+    "time": "What time would you like? You can say something like nine thirty, or 3 pm.",
+    "name": "Could you tell me your full name, please?",
+    "ref": "What is your booking reference? It is six letters and numbers.",
+    "confirm": "Shall I go ahead and book it? Please say yes or no.",
+}
+
+
 class Receptionist:
     def __init__(self, biz: Business, calendar: Calendar, nlu: NLU) -> None:
         self.biz, self.cal, self.nlu = biz, calendar, nlu
+        self._service_words = frozenset(w for s in biz.services for a in [s.name, *s.aliases] for w in a.lower().split())
 
     def greet(self, call: Call) -> str:
         msg = f"Hi, thanks for calling {self.biz.name}. How can I help you today?"
@@ -95,12 +122,16 @@ class Receptionist:
         else:
             p = self.nlu.parse(text, Context(today=now.astimezone(self.biz.tz).date(), expecting=call.expecting))
             msg = self._turn(call, p, text, now)
+            last = next((m for who, m in reversed(call.transcript[:-1]) if who == "receptionist"), None)
+            if msg == last and call.expecting in REPHRASE:
+                # nothing new understood: say so and give an example, instead of the same words again
+                msg = "Sorry, I didn't catch that. " + REPHRASE[call.expecting]
         call.transcript.append(("receptionist", msg))
         return msg
 
     # ---------------------------------------------------------------- one turn
     def _turn(self, call: Call, p: Parsed, text: str, now: datetime) -> str:
-        chat = small_talk(text)
+        chat = small_talk(text, self.biz.name, self._service_words)
         if chat and call.stage != "confirm":
             # "hello?", "how are you", "can you hear me": answer like a person, then carry on where we were
             if call.intent is None:

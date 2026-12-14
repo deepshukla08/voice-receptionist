@@ -105,6 +105,60 @@ export function isEchoWhileSpeaking(heard, spoken) {
   return shared > 0 && h.length - shared < 2;
 }
 
+/**
+ * Decides when the caller starts talking over her, from loudness only (no words), one call per ~20 ms frame.
+ * mic = caller microphone level (echo-cancelled by the browser when it can), out = her voice level at the speakers.
+ * - Her voice reaches the mic late and rings on in the room, so `out` is compared as a peak over the last 250 ms.
+ * - For the first 400 ms after reset() it only learns (the browser's echo canceller restarts with each stream).
+ * - It learns her echo gain (peak mic / peak output) and the room's noise while the caller is quiet; the noise floor also creeps up slowly
+ *   while it is loud and she is silent, and it never drops below twice the quietest level of the last second (a fan
+ *   or hum is steady; speech has gaps).
+ * - It fires when the mic has been clearly louder than both for about `holdMs`; quiet frames count against that
+ *   at half speed (gaps between words). ~0.32 s: longer than a quick "hm", shorter than "wait, sorry".
+ */
+export class TalkOverDetector {
+  constructor({ holdMs = 320, minLevel = 0.012, warmupMs = 400, peakMs = 250 } = {}) {
+    Object.assign(this, { holdMs, minLevel, warmupMs, peakMs });
+    this.noise = 0.004; this.echoGain = 0.5; this.learned = 0;
+    this.reset();
+  }
+  reset() { this.over = 0; this.age = 0; this.outs = []; this.mics = []; this.recent = []; this.lastLoud = -1e9; }
+  /** Returns true once, at the moment the caller is judged to be talking (then false until reset()). */
+  feed(mic, out, dtMs = 20) {
+    this.age += dtMs;
+    const n = Math.max(1, Math.round(this.peakMs / dtMs));
+    this.outs.push(out); this.mics.push(mic);
+    if (this.outs.length > n) { this.outs.shift(); this.mics.shift(); }
+    const outPeak = Math.max(...this.outs);
+    // quietest level in the last second: speech has gaps, a fan or hum does not
+    this.recent.push(mic);
+    if (this.recent.length > Math.round(1000 / dtMs)) this.recent.shift();
+    const floor = Math.min(...this.recent);
+    const threshold = Math.max(this.minLevel, this.noise * 3, floor * 2, this.echoGain * outPeak * 2.5);
+    const warming = this.age <= this.warmupMs;
+    const loud = mic > threshold;
+    if (loud && !warming) this.lastLoud = this.age;
+    // the caller's own voice must not be learned as echo: skip learning just after anything loud
+    const calm = this.age - this.lastLoud > this.peakMs;
+    if (!loud || warming) {
+      if (outPeak < 0.005) this.noise += (Math.min(mic, 0.05) - this.noise) * 0.05;
+      else if (out > 0.02 && calm) {
+        // peak against peak: her echo arrives late and in bursts, so instant ratios underestimate it
+        const ratio = Math.min(Math.max(...this.mics) / outPeak, 3);
+        // learn fast at first and while warming up, then slowly; never let one frame swing it far
+        this.echoGain += (ratio - this.echoGain) * (this.learned < 25 || warming ? 0.3 : 0.05);
+        this.learned++;
+      }
+      if (!warming) this.over = Math.max(0, this.over - dtMs / 2);
+      return false;
+    }
+    if (outPeak < 0.005) this.noise += (Math.min(mic, 0.05) - this.noise) * 0.002;
+    this.over += dtMs;
+    if (this.over >= this.holdMs) { this.over = -1e9; return true; }
+    return false;
+  }
+}
+
 /** 0:07, 1:42, 12:03 */
 export function formatClock(seconds) {
   const s = Math.max(0, Math.floor(seconds));

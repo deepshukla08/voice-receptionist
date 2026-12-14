@@ -1,15 +1,19 @@
 // Call page: a hands-free phone call with the receptionist.
 // States: idle → ringing → speaking ⇄ listening → thinking → speaking … → ended. "muted" while the mic is off.
-// The mic stays open while she talks so the caller can cut in (barge-in); what the mic hears that matches her own
-// words is treated as echo and ignored. All text goes into the page with textContent (never innerHTML).
+// Turn-taking: with speakers (default) the mic is open only while it is the caller's turn, because the browser's
+// speech recogniser hears her voice from the speakers and writes it down as the caller's. The caller interrupts her by
+// tapping the circle or pressing Space. In headphones mode the mic stays open while she talks, so the caller can
+// interrupt by speaking. All text goes into the page with textContent (never innerHTML).
 import { Voice } from './voice.js';
-import { pickFiller, isEcho, isEchoWhileSpeaking, isBargeIn, formatClock } from './voice-core.js';
+import { pickFiller, isEcho, isEchoWhileSpeaking, isBargeIn, formatClock, TalkOverDetector } from './voice-core.js';
 
 const $ = (s) => document.querySelector(s);
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const END_OF_TURN_MS = 1000;  // silence after the last final words before she answers
 const STILL_TALKING_MS = 1600; // same, when the browser has not finalised the words yet
 const ECHO_TAIL_MS = 3000;    // after she stops, her last words can still arrive from the recogniser
+const MIC_AFTER_HER_MS = 300; // speakers mode: open the mic this long after she stops (room echo dies down)
+const GO_AHEAD_MS = 1300;     // after the caller cuts in: if they then say nothing, she says "Sorry, go ahead."
 
 const el = {
   call: $('#call'), stateLabel: $('#state-label'), timer: $('#timer'), orb: $('#orb'), headline: $('#headline'),
@@ -22,10 +26,12 @@ let call = null;        // {id, mode: 'live'|'demo', state, t0, muted, lastFille
 let timerId = 0;
 
 // ---------- UI helpers ----------
-const LABELS = { idle: 'Ready', ringing: 'Calling…', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking',
+const LABELS = { idle: 'Ready', ringing: 'Calling…', listening: 'Your turn', thinking: 'Thinking', speaking: 'Speaking',
   muted: 'Muted', ended: 'Call ended' };
+let headphones = false;
+try { headphones = localStorage.getItem('vr-headphones') === '1'; } catch (_) {}
 const HINTS = {
-  listening: 'Go ahead, I\'m listening.',
+  listening: 'Your turn. Go ahead and speak.',
   thinking: 'One moment…',
   speaking: 'Talk any time to interrupt.',
   muted: 'Your microphone is off. Unmute to talk, or type.',
@@ -40,6 +46,7 @@ function setState(s) {
   el.stateLabel.textContent = LABELS[s] || s;
   if (call.mode === 'live' && HINTS[s]) el.sub.textContent = HINTS[s];
   if (call.mode === 'demo' && s !== 'ended') el.sub.textContent = 'Sample call · a scripted caller talks to the real engine';
+  syncMic();
 }
 
 function showEngine({ engine, loading, pct, error, device }) {
@@ -81,7 +88,8 @@ function fmtStart(iso) {
 }
 
 async function api(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}),
+    signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'HTTP ' + r.status);
   return r.json();
 }
@@ -107,10 +115,12 @@ function animate() {
 requestAnimationFrame(animate);
 
 // ---------- speech recognition (hands-free) ----------
-// Every recogniser result gets a verdict once it is final: 'echo' (her own voice through the speakers) or 'caller'.
-// Nothing the caller says is thrown away: words said while she talks or thinks stay pending and become the next turn.
+// Every final recogniser result gets a verdict: 'echo' (her own voice) or 'caller'. Words not answered yet survive a
+// recogniser restart (`carry`).
 let rec = null, results = [], consumed = 0, speakFrom = 0, endTimer = 0, echoRef = '', echoUntil = 0, carry = '';
+let micTimer = 0, micTimerPending = false, lastEvent = 0, sessionStart = 0, failures = 0, goAheadTimer = 0;
 const verdicts = new Map();
+const FATAL = new Set(['not-allowed', 'service-not-allowed', 'audio-capture', 'network']);
 const debug = new URLSearchParams(location.search).has('debug');
 const dbgBox = debug ? document.body.appendChild(Object.assign(document.createElement('pre'), { className: 'debug' })) : null;
 function dbg(msg) {
@@ -118,26 +128,101 @@ function dbg(msg) {
   const t = ((performance.now() / 1000) % 1000).toFixed(1);
   dbgBox.textContent = `${t} ${msg}\n` + dbgBox.textContent.slice(0, 6000);
 }
+function micStatus(t) { const m = document.getElementById('micstat'); if (m) m.textContent = t; }
 
-let lastEvent = 0, sessionStart = 0;
-const FATAL = new Set(['not-allowed', 'service-not-allowed', 'audio-capture', 'network']);
+/** Should the recogniser be running right now? */
+function micWanted() {
+  if (!Rec || !call || call.mode !== 'live' || call.muted || !call.id || call.recDead) return false;
+  if (call.state === 'listening') return true;
+  return headphones && (call.state === 'speaking' || call.state === 'thinking');
+}
+
+/** Start or stop the recogniser to match the call state. */
+function syncMic() {
+  clearTimeout(micTimer);
+  if (talkOverWanted()) talkOverStart(); else talkOverStop();
+  if (!micWanted()) {
+    if (rec) { carry = pending(); stopSession(); dbg('mic off'); }
+    micStatus(call && call.mode === 'live' && !call.muted && call.state !== 'ended' ? 'Mic off while she talks' : '');
+    return;
+  }
+  if (rec) return;
+  // with speakers, wait a moment after she stops so the tail of her voice is not heard as the caller
+  const wait = headphones || call.cutIn ? 0 : MIC_AFTER_HER_MS; // she stopped abruptly: no tail to wait for
+  call.cutIn = false;
+  micTimerPending = true;
+  micTimer = setTimeout(recStart, wait);
+}
+
+// ---------- talking over her (speakers mode) ----------
+// While she talks, the speech recogniser is off (it would write her voice down as the caller's). Instead a separate,
+// echo-cancelled microphone stream is watched for loudness only; TalkOverDetector tells the caller's voice from her
+// echo. It is opened only while she talks and closed before the recogniser starts.
+let tod = null;
+function talkOverWanted() {
+  return !!call && call.mode === 'live' && !call.muted && !!call.id && call.state === 'speaking' && !headphones &&
+    call.goAhead !== 'saying' &&
+    voice.engine === 'natural' && !!navigator.mediaDevices?.getUserMedia;
+}
+async function talkOverStart() {
+  if (tod) return;
+  const t = { stream: null, timer: 0 };
+  tod = t;
+  const mine = call;
+  try {
+    t.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
+  } catch (e) {
+    if (tod === t) tod = null;
+    dbg('talk-over mic unavailable: ' + e.name);
+    return;
+  }
+  if (tod !== t || call !== mine || !talkOverWanted()) { t.stream.getTracks().forEach((x) => x.stop()); if (tod === t) tod = null; return; }
+  const an = voice.ctx.createAnalyser();
+  an.fftSize = 1024;
+  const src = voice.ctx.createMediaStreamSource(t.stream);
+  src.connect(an);
+  t.nodes = [src, an];
+  const buf = new Float32Array(an.fftSize);
+  if (!call.det) call.det = new TalkOverDetector();
+  call.det.reset();
+  dbg('talk-over listening');
+  t.timer = setInterval(() => {
+    an.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (const x of buf) sum += x * x;
+    const mic = Math.sqrt(sum / buf.length), out = voice.outRms();
+    if (call && call.det.feed(mic, out, 20)) {
+      dbg(`talk-over (mic ${mic.toFixed(3)}, her ${out.toFixed(3)}, echo gain ${call.det.echoGain.toFixed(2)})`);
+      interrupt();
+    }
+  }, 20);
+}
+function talkOverStop() {
+  const t = tod;
+  tod = null;
+  if (!t) return;
+  clearInterval(t.timer);
+  t.nodes?.forEach((n) => n.disconnect());
+  t.stream?.getTracks().forEach((x) => x.stop());
+}
 
 function recStart() {
-  if (!Rec || !call || call.mode !== 'live' || call.muted || rec || call.state === 'ended') return;
+  micTimerPending = false;
+  if (rec || !micWanted()) return;
   const r = new Rec();
   r.lang = 'en-IN'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
   const alive = () => { if (rec === r) lastEvent = Date.now(); };
   r.onresult = (ev) => {
     if (rec !== r) return;
-    alive(); results = ev.results; lastHeard = Date.now();
+    alive(); results = ev.results; lastHeard = Date.now(); cancelGoAhead();
     const last = ev.results[ev.results.length - 1];
     if (last && !last.isFinal) dbg(`hearing "${last[0].transcript.trim()}"`);
     update();
   };
-  r.onaudiostart = () => { alive(); dbg('mic audio started'); micStatus('Mic on'); };
-  r.onsoundstart = () => { alive(); soundOn = true; };
+  r.onaudiostart = () => { r.audioOn = true; alive(); failures = 0; dbg('mic on'); micStatus('Mic on'); armGoAhead(); };
+  r.onsoundstart = () => { alive(); soundOn = true; cancelGoAhead(); };
   r.onsoundend = () => { soundOn = false; };
-  r.onspeechstart = () => { alive(); micStatus('Hearing you'); };
+  r.onspeechstart = () => { alive(); cancelGoAhead(); micStatus('Hearing you'); };
   r.onspeechend = () => micStatus('Mic on');
   r.onerror = (ev) => {
     if (rec !== r) return;
@@ -151,48 +236,57 @@ function recStart() {
       micStatus('No microphone');
     }
     // Chrome does not always fire onend after an error: restart here ("aborted", "no-speech" ...)
-    if (!FATAL.has(ev.error)) restartRec('error ' + ev.error);
+    if (!FATAL.has(ev.error)) { failures++; restartRec('error ' + ev.error); }
+    else { call.recDead = true; stopSession(); }
   };
   r.onend = () => { if (rec === r) restartRec('ended'); };
   rec = r; results = []; consumed = 0; speakFrom = 0; verdicts.clear();
   lastEvent = sessionStart = Date.now();
-  try { r.start(); dbg('rec start'); } catch (_) { rec = null; }
+  try { r.start(); dbg('rec start'); } catch (e) { rec = null; dbg('rec start failed ' + e.message); }
+}
+
+function stopSession() {
+  const r = rec;
+  rec = null;
+  results = []; consumed = 0; speakFrom = 0; verdicts.clear();
+  if (r) { try { r.abort(); } catch (_) {} }
 }
 
 /** Throw away the current session (keeping words not answered yet) and open a new one. */
 function restartRec(why) {
-  const r = rec;
-  if (!r) return;
+  if (!rec) return;
   carry = pending();
-  rec = null;
-  results = []; consumed = 0; speakFrom = 0; verdicts.clear();
-  try { r.abort(); } catch (_) {}
+  stopSession();
   dbg(`rec restart (${why})` + (carry ? ` carry "${carry}"` : ''));
-  if (call && call.mode === 'live' && !call.muted && call.state !== 'ended') setTimeout(recStart, 30);
+  clearTimeout(micTimer);
+  micTimerPending = true;
+  // back off when the same error repeats at once (e.g. another tab holds the recogniser)
+  micTimer = setTimeout(recStart, [30, 250, 1000][Math.min(failures, 2)]);
 }
-
-// Watchdog: Chrome's recogniser can go quiet without any error. While a call is live, reopen a session that has
-// given no sign of life for 6 s (harmless in a quiet room), or that is older than 45 s while nobody is talking.
-setInterval(() => {
-  if (!call || call.mode !== 'live' || call.muted || call.state === 'ended') return;
-  if (!rec) { if (call.state === 'listening' || call.state === 'speaking') recStart(); return; }
-  if (pending() || call.state === 'thinking') return;
-  const now = Date.now();
-  if (now - lastEvent > 6000) restartRec('no events for 6 s');
-  else if (call.state === 'listening' && now - sessionStart > 45000 && now - lastHeard > 3000) restartRec('session age');
-}, 2000);
 
 function recStop() {
-  const r = rec;
-  rec = null;
+  clearTimeout(micTimer);
+  micTimerPending = false;
+  cancelGoAhead();
   clearTimeout(endTimer);
-  results = []; consumed = 0; speakFrom = 0; verdicts.clear(); carry = '';
-  if (r) { try { r.abort(); } catch (_) {} }
+  stopSession();
+  carry = '';
 }
 
-function micStatus(t) { const m = document.getElementById('micstat'); if (m) m.textContent = t; }
+// Watchdog: Chrome's recogniser can go quiet without any error. Reopen a session that has given no sign of life for
+// 6 s (harmless in a quiet room), or that is older than 45 s while nobody is talking.
+setInterval(() => {
+  if (!micWanted() || micTimerPending) return; // a pending start keeps its delay (the tail of her voice)
+  if (!rec) { recStart(); return; }
+  if (pending()) return;
+  const now = Date.now();
+  if (now - lastEvent > 6000) restartRec('no events for 6 s');
+  else if (now - sessionStart > 45000 && now - lastHeard > 3000) restartRec('session age');
+}, 2000);
 
-function echoRefNow() { return voice.saying || (Date.now() < echoUntil ? echoRef : ''); }
+// Speakers mode: the recogniser is off while she talks and opens after she stops, so its audio has no echo and the
+// tail check would only throw away answers that repeat her words ("Friday" after "Thursday or Friday?").
+function echoRefNow() { return headphones ? voice.saying || (Date.now() < echoUntil ? echoRef : '') : ''; }
 
 /** Caller words not answered yet (from index `from`), echo removed. */
 function pending(from = consumed, withCarry = true) {
@@ -203,7 +297,7 @@ function pending(from = consumed, withCarry = true) {
     if (!seg) continue;
     let v = verdicts.get(i);
     if (!v) {
-      const echo = voice.saying ? isEchoWhileSpeaking(seg, voice.saying) : ref && isEcho(seg, ref);
+      const echo = voice.saying ? isEchoWhileSpeaking(seg, voice.saying) : !!ref && isEcho(seg, ref);
       v = echo ? 'echo' : 'caller';
       if (r.isFinal) { verdicts.set(i, v); dbg(`final #${i} [${v}] "${seg}"`); }
     }
@@ -217,15 +311,13 @@ function update() {
   if (!call || call.mode !== 'live') return;
   const heard = pending();
   if (!heard) return;
-  if (call.state === 'thinking' || call.state === 'ringing') return; // kept: it is answered after her reply
+  if (call.state === 'thinking' || call.state === 'ringing') return; // kept: answered after her reply
   if (call.state === 'speaking') {
-    // barge-in: two or more words of the caller that started while she was talking
+    // headphones mode only: two or more words she is not saying stop her
     const fresh = pending(Math.max(speakFrom, consumed), false);
-    if (!isBargeIn(fresh, voice.saying)) return; // too short, or mostly her own (misheard) words
+    if (!isBargeIn(fresh, voice.saying)) return;
     dbg(`barge-in "${fresh}"`);
-    voice.cancel();
-    el.log.lastElementChild?.classList.add('cut');
-    setState('listening');
+    interrupt();
   }
   if (call.state !== 'listening') return;
   el.caption.textContent = heard;
@@ -239,15 +331,48 @@ function commit() {
   const text = pending();
   if (!text) return;
   consumed = results.length; carry = '';
+  cancelGoAhead();
   el.caption.textContent = '';
   dbg(`turn "${text}"`);
   turn(text);
 }
 
+/** Stop her mid-sentence and hand the turn to the caller (tap, Space, or speech in headphones mode). */
+function interrupt() {
+  if (!call || call.state !== 'speaking' || call.goAhead === 'saying') return;
+  voice.cancel();
+  el.log.lastElementChild?.classList.add('cut');
+  dbg('interrupted');
+  window.__cutAt = performance.now(); // read by the browser tests
+  call.cutIn = true;
+  call.goAhead = 'armed'; // at most one "Sorry, go ahead." per interruption
+  setState(call.muted ? 'muted' : 'listening');
+  if (rec && rec.audioOn) armGoAhead(); // headphones mode: the recogniser is already listening
+}
+
+// Like a person: she stops; if the caller then says nothing she invites them to go on. The wait starts once the
+// recogniser can actually hear (onaudiostart) and any sound or words from the caller cancel it.
+function armGoAhead() {
+  if (!call || call.goAhead !== 'armed') return;
+  clearTimeout(goAheadTimer);
+  const mine = call;
+  goAheadTimer = setTimeout(() => {
+    if (call !== mine || call.goAhead !== 'armed' || call.state !== 'listening' || soundOn || pending() ||
+        Date.now() - lastHeard < GO_AHEAD_MS) return;
+    call.goAhead = 'saying';
+    addTurn('agent', 'Sorry, go ahead.');
+    say('Sorry, go ahead.').finally(() => { if (call === mine) call.goAhead = null; });
+  }, GO_AHEAD_MS);
+}
+function cancelGoAhead() {
+  clearTimeout(goAheadTimer);
+  if (call && call.goAhead === 'armed') call.goAhead = null;
+}
+
 function micBlocked() {
   if (!call) return;
-  recStop();
   call.muted = true;
+  recStop();
   el.mute.setAttribute('aria-pressed', 'true');
   el.say.hidden = false; el.kbd.setAttribute('aria-pressed', 'true');
   addTurn('event', 'Microphone blocked: allow it in the address bar, or type below.', 'err');
@@ -267,13 +392,23 @@ async function turn(text, alreadyShown = false) {
   if (call !== myCall) return;
   const clarifying = early && /^(sorry|i didn't|pardon|could you)/i.test(early.reply);
   const filler = clarifying ? null : pickFiller(text, call.lastFiller);
-  if (filler) { call.lastFiller = filler; await voice.speak(filler); }
+  if (filler) {
+    call.lastFiller = filler;
+    echoRef = filler; echoUntil = Infinity;
+    await voice.speak(filler);
+    echoUntil = Date.now() + ECHO_TAIL_MS;
+  }
   else await new Promise((r) => setTimeout(r, 180)); // a beat before answering, like a person
   let d;
   try { d = await req; } catch (e) {
     if (call !== myCall) return;
-    addTurn('event', e.message === 'call not found or expired' ? 'The call timed out. Start a new one.' : 'Something went wrong: ' + e.message, 'err');
-    return endCall();
+    if (e.message === 'call not found or expired') {
+      addTurn('event', 'The call timed out. Start a new one.', 'err');
+      return endCall();
+    }
+    addTurn('event', (e.name === 'TimeoutError' ? 'The server did not answer in time.' : 'Something went wrong: ' + e.message) +
+      ' Please say that again.', 'err');
+    return setState(call.muted ? 'muted' : 'listening');
   }
   if (call !== myCall) return;
   addTurn('agent', d.reply);
@@ -286,7 +421,7 @@ async function turn(text, alreadyShown = false) {
 
 /** Say something as the receptionist; returns false when the caller cut in. */
 async function say(text) {
-  // a clean recogniser session for each of her turns (Chrome's can stall after a while); unanswered words are kept
+  // headphones mode: a clean recogniser session for each of her turns (Chrome's can stall); unanswered words are kept
   if (rec && call?.mode === 'live') restartRec('her turn');
   setState('speaking');
   speakFrom = results.length;
@@ -309,7 +444,8 @@ async function startCall(mode = 'live', title = '') {
   el.mute.setAttribute('aria-pressed', 'false');
   el.caption.textContent = '';
   el.call.classList.toggle('demo', mode === 'demo');
-  call = { id: null, mode, state: 'idle', t0: 0, muted: false, lastFiller: null, turns: 0, outcome: null };
+  call = { id: null, mode, state: 'idle', t0: 0, muted: false, lastFiller: null, turns: 0, outcome: null, recDead: false,
+    det: null, cutIn: false, goAhead: null };
   const mine = call;
   el.headline.textContent = mode === 'demo' ? title || 'Sample call' : 'On a call';
   setState('ringing');
@@ -335,8 +471,6 @@ async function startCall(mode = 'live', title = '') {
       addTurn('event', 'This browser cannot recognise speech (try Chrome or Edge). Type your side of the call below.', 'err');
       call.muted = true; el.mute.setAttribute('aria-pressed', 'true');
       el.say.hidden = false; el.kbd.setAttribute('aria-pressed', 'true');
-    } else {
-      recStart();
     }
   }
   addTurn('agent', d.reply);
@@ -348,6 +482,7 @@ function endCall(silent = false) {
   const c = call;
   voice.cancel();
   recStop();
+  talkOverStop();
   clearInterval(timerId);
   c.state = 'ended';
   el.call.dataset.state = 'ended';
@@ -381,8 +516,8 @@ el.mute.addEventListener('click', () => {
   call.muted = !call.muted;
   el.mute.setAttribute('aria-pressed', String(call.muted));
   el.mute.setAttribute('aria-label', call.muted ? 'Unmute microphone' : 'Mute microphone');
-  if (call.muted) { recStop(); el.caption.textContent = ''; if (call.state === 'listening') setState('muted'); }
-  else { recStart(); if (call.state === 'muted') setState('listening'); }
+  if (call.muted) { recStop(); el.caption.textContent = ''; if (call.state === 'listening') setState('muted'); else syncMic(); }
+  else { call.recDead = false; if (call.state === 'muted') setState('listening'); else syncMic(); }
 });
 el.kbd.addEventListener('click', () => {
   const on = el.say.hidden;
@@ -393,17 +528,33 @@ el.kbd.addEventListener('click', () => {
 el.say.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const t = el.text.value.trim();
-  if (!t || !call || !call.id || call.state === 'thinking' || call.state === 'ringing') return;
+  if (!t || !call || call.mode !== 'live' || !call.id || call.state === 'thinking' || call.state === 'ringing') return;
   el.text.value = '';
   if (call.state === 'speaking') { voice.cancel(); el.log.lastElementChild?.classList.add('cut'); }
   clearTimeout(endTimer);
+  carry = ''; // the typed text replaces anything said aloud and not answered yet
   consumed = results.length; carry = '';
   el.caption.textContent = '';
   turn(t);
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && call) endCall();
+  const typing = ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement;
+  if (ev.code === 'Space' && !typing && call?.state === 'speaking' && call.mode === 'live') { ev.preventDefault(); interrupt(); }
 });
+el.orb.addEventListener('click', () => { if (call?.mode === 'live') interrupt(); });
+const hp = $('#headphones');
+function showHeadphones() {
+  hp.setAttribute('aria-pressed', String(headphones));
+  hp.title = headphones ? 'Headphones on: the mic stays open while she talks' : 'Using speakers: the mic is off while she talks; talking over her (or a tap, or Space) stops her';
+}
+hp.addEventListener('click', () => {
+  headphones = !headphones;
+  try { localStorage.setItem('vr-headphones', headphones ? '1' : '0'); } catch (_) {}
+  showHeadphones();
+  if (call) syncMic();
+});
+showHeadphones();
 
 $('#theme').addEventListener('click', () => {
   const root = document.documentElement;
