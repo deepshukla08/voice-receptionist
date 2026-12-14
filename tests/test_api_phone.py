@@ -43,7 +43,7 @@ def test_page_is_cross_origin_isolated(client):
 
 def test_call_over_http(client):
     start = client.post("/api/calls").json()
-    assert start["reply"].startswith("Thank you for calling Lakeside Physio")
+    assert start["reply"].startswith("Hi, thanks for calling Lakeside Physio")
     cid = start["id"]
     for line in ["book a follow up next monday at 10", "My name is Ana Lima"]:
         client.post(f"/api/calls/{cid}/say", json={"text": line})
@@ -93,7 +93,7 @@ def test_twilio_call_flow(client):
     p1 = {"CallSid": "CA1", "From": "+15550100"}
     r = client.post("/twilio/voice", data=p1, headers={"X-Twilio-Signature": signed(BASE + "/twilio/voice", p1)})
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/xml")
-    assert "Thank you for calling Lakeside Physio" in ET.fromstring(r.text).find("Gather/Say").text
+    assert "Hi, thanks for calling Lakeside Physio" in ET.fromstring(r.text).find("Gather/Say").text
     p2 = {"CallSid": "CA1", "SpeechResult": "can I talk to a real person"}
     r = client.post("/twilio/gather", data=p2, headers={"X-Twilio-Signature": signed(BASE + "/twilio/gather", p2)})
     root = ET.fromstring(r.text)

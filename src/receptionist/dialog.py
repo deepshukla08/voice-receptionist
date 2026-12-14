@@ -6,6 +6,7 @@ and time -> confirm); cancel (reference -> confirm); "talk to a human" at any po
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from typing import Literal
@@ -33,10 +34,46 @@ class Call:
     turns: int = 0
     transcript: list[tuple[str, str]] = field(default_factory=list)
     result: dict[str, str] = field(default_factory=dict)
+    misses: int = 0                    # turns in a row we could not understand (varies the fallback)
 
 
 def _when(dt: datetime) -> str:
     return f"{dt:%A} {dt.day} {dt:%B} at {dt:%I:%M %p}".replace(" 0", " ").replace(":00 ", " ")
+
+
+_CHAT = {
+    "hear": r"(can|could) you hear me|are you (still )?there|hello\?|you there",
+    "how": r"how are (you|u)|how's it going|how are things|how do you do",
+    "who": r"who (is this|are you|am i (talking|speaking) to)|are you (a |an )?(robot|bot|ai|real|human|person)",
+    "thanks": r"thanks|thank you|cheers",
+    "hi": r"hello|hi|hey|hiya|good (morning|afternoon|evening)|what'?s up|wassup|namaste",
+}
+_FILLER = r"\b(there|so|um+|uh+|oh|ok(ay)?|yeah|yes|please|again|ma'?am|sir|madam|and|just|i|said|wanted|to|say|a|lot)\b"
+SMALL_TALK = {
+    "hi": "Hi there! How can I help you today?",
+    "how": "I'm doing well, thanks for asking. How can I help you today?",
+    "hear": "Yes, I can hear you fine. How can I help?",
+    "who": ("I'm the AI receptionist for {name}. I can book, move or cancel appointments and answer questions about "
+            "the clinic. What do you need?"),
+    "thanks": "You're welcome. Is there anything I can help you with?",
+}
+SMALL_TALK_MIDCALL = {"hi": "Hi, I'm here.", "how": "I'm well, thank you.", "hear": "Yes, I can hear you.",
+                      "who": "I'm the clinic's AI receptionist.", "thanks": "You're welcome."}
+
+
+def small_talk(text: str) -> str | None:
+    """The kind of small talk when the caller said only that ("hello, hey, what's up"), else None."""
+    t = " " + re.sub(r"[^a-z' ?]+", " ", text.lower()) + " "
+    found = [k for k, pat in _CHAT.items() if re.search(r"(?<![a-z])(" + pat + r")(?![a-z])", t)]
+    if not found:
+        return None
+    rest = t
+    for pat in _CHAT.values():
+        rest = re.sub(r"(?<![a-z])(" + pat + r")(?![a-z])", " ", rest)
+    rest = re.sub(_FILLER, " ", rest.replace("?", " "))
+    if rest.split():
+        return None  # there is a real request in it too: let the normal flow handle it
+    return found[0]
 
 
 class Receptionist:
@@ -44,8 +81,7 @@ class Receptionist:
         self.biz, self.cal, self.nlu = biz, calendar, nlu
 
     def greet(self, call: Call) -> str:
-        msg = (f"Thank you for calling {self.biz.name}. I can book, move or cancel an appointment, or answer questions "
-               "about prices, opening hours and how to find us. How can I help?")
+        msg = f"Hi, thanks for calling {self.biz.name}. How can I help you today?"
         call.transcript.append(("receptionist", msg))
         return msg
 
@@ -64,6 +100,12 @@ class Receptionist:
 
     # ---------------------------------------------------------------- one turn
     def _turn(self, call: Call, p: Parsed, text: str, now: datetime) -> str:
+        chat = small_talk(text)
+        if chat and call.stage != "confirm":
+            # "hello?", "how are you", "can you hear me": answer like a person, then carry on where we were
+            if call.intent is None:
+                return SMALL_TALK[chat].format(name=self.biz.name)
+            return SMALL_TALK_MIDCALL[chat] + " " + self._ask(call, "", now)
         if p.intent == "human":
             return self._handoff(call)
         if call.stage == "confirm":
@@ -83,9 +125,15 @@ class Receptionist:
         if call.intent is None:
             answer = self.biz.faq(text)
             if answer:
+                call.misses = 0
                 return answer + " Is there anything else I can help with?"
-            return ("I can book, move or cancel an appointment, or answer questions about prices, opening hours and how to "
-                    "find us. What would you like to do?")
+            call.misses += 1
+            if call.misses == 1:
+                return ("Sorry, I didn't quite get that. I can book, move or cancel an appointment, or answer questions "
+                        "about prices, opening hours and how to find us. What would you like to do?")
+            return ("Sorry, I'm still not sure what you need. You can say something like: book a massage on Friday, "
+                    "or, what are your opening hours?")
+        call.misses = 0
         prefix = ""
         if p.intent == "faq" or (call.expecting not in ("name", "ref") and self.biz.faq(text) and not self._progress(p)):
             answer = self.biz.faq(text)

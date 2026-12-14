@@ -184,3 +184,5 @@ button, input { font: inherit; color: inherit; }
 @media (max-width: 480px) { .scripts { grid-template-columns: 1fr; } .chip .txt { max-width: 120px; overflow: hidden; text-overflow: ellipsis; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (max-width: 480px) { .samples .hint { display: none; } }
+.debug { position: fixed; right: 12px; bottom: 12px; width: 420px; max-height: 40vh; overflow: auto; margin: 0; padding: 10px; z-index: 30;
+  background: rgba(0,0,0,.85); color: #d7ffd7; font: 11px/1.45 ui-monospace, Menlo, monospace; border-radius: 8px; white-space: pre-wrap; }

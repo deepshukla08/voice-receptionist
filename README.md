@@ -35,10 +35,13 @@ plays four scripted calls (booking, FAQs, a closed day with alternatives, handof
 | | |
 |---|---|
 | Voice | [Kokoro-82M](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) (Apache-2.0) runs in the browser through `kokoro-js` in a Web Worker. With WebGPU it uses the fp32 model (~325 MB, downloaded once and cached) and speaks 10x+ faster than real time; without a GPU it uses the 8-bit model (~92 MB) on CPU threads at about real time and speaks in shorter chunks. Until it has loaded (or if it cannot), the best system voice is used. |
-| Turn-taking | The browser's speech recognition runs continuously. About 0.75 s of silence after the last words ends the caller's turn (1.3 s if the words are not final yet). |
+| Turn-taking | The browser's speech recognition runs continuously. About 1 s of silence after the last words ends the caller's turn (1.6 s if the words are not final yet). Nothing the caller says is dropped: words said while she talks or thinks are answered next, and words survive the recogniser restarting. |
+| Small talk | "Hello", "how are you", "can you hear me", "are you a bot" and "thanks" get a natural answer (in code, keyless); mid-booking she answers and repeats her question. |
 | Barge-in | The mic stays open while she talks. Two or more words that are not her own words coming back through the speakers stop her at once. Echo is recognised by matching word pairs with what she just said. |
 | Fillers and pauses | A short "Let me check." / "Mm-hm." / "Sure." while the answer is fetched (always before a diary lookup, sometimes otherwise, never twice in a row, never before a "sorry?"), and short pauses between sentences. Fillers are synthesised in advance so they play instantly. |
 | Call feel | Ring tone, connect and hang-up tones, call timer, live caption of what you are saying, mute, end-of-call summary. |
+
+Add `?debug` to the page address to see what the recogniser hears (each final chunk marked caller or echo) and each turn.
 
 The server sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` on the
 page so the voice model can use several CPU threads. Speech recognition is the browser's own (in Chrome it uses
@@ -60,7 +63,7 @@ at `POST {PUBLIC_BASE_URL}/twilio/voice`, optionally `HANDOFF_NUMBER` for the hu
 configured. Call state is in memory (one process); use Redis for several workers.
 
 ## Test and lint
-    uv run pytest -q        # 70 tests: booking rules, dates, parsers (fake model clients), whole calls, API, TwiML
+    uv run pytest -q        # 81 tests: booking rules, dates, parsers (fake model clients), whole calls, API, TwiML
     node --test tests/js    # call page logic: sentence chunks, fillers, echo detection, voice ranking
     uv run ruff check .
     uv run mypy src

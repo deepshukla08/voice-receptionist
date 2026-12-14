@@ -88,7 +88,34 @@ def test_faq_in_the_middle_of_a_booking_keeps_the_question(rec):
 
 def test_unknown_request(rec):
     _, r = talk(rec, ["do you sell gift vouchers"])
-    assert r[0].startswith("I can book, move or cancel an appointment")
+    assert r[0].startswith("Sorry, I didn't quite get that. I can book, move or cancel an appointment")
+    _, r = talk(rec, ["do you sell gift vouchers", "gift vouchers"])
+    assert r[1].startswith("Sorry, I'm still not sure what you need")
+
+
+@pytest.mark.parametrize("said,starts", [
+    ("hello", "Hi there!"), ("Hello, hey, what's up?", "Hi there!"), ("hi there", "Hi there!"),
+    ("good morning", "Hi there!"), ("hi, how are you?", "I'm doing well"), ("can you hear me?", "Yes, I can hear you"),
+    ("hello? are you there?", "Yes, I can hear you"), ("are you a robot", "I'm the AI receptionist for Lakeside Physio"),
+    ("thank you", "You're welcome"),
+])
+def test_small_talk_gets_a_human_answer(rec, said, starts):
+    c, r = talk(rec, [said])
+    assert r[0].startswith(starts), r[0]
+    assert c.intent is None and c.stage == "open"
+
+
+def test_small_talk_with_a_request_is_a_request(rec):
+    _, r = talk(rec, ["hi, I'd like to book a sports massage"])
+    assert r[0] == "Which day would suit you?"
+    _, r = talk(rec, ["hello, how much is a session?"])
+    assert r[0].startswith("A first assessment is 1,500 rupees")
+
+
+def test_small_talk_mid_booking_keeps_the_question_and_is_not_a_name(rec):
+    c, r = talk(rec, ["book a massage", "next monday", "at 10", "hello?"])
+    assert r[3] == "Yes, I can hear you. Can I have your name for the booking?", r[3]
+    assert c.name is None
 
 
 def test_handoff_any_time_and_call_end(rec):

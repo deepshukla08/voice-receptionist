@@ -7,8 +7,8 @@ import { pickFiller, isEcho, formatClock } from './voice-core.js';
 
 const $ = (s) => document.querySelector(s);
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-const END_OF_TURN_MS = 750;   // silence after a final result before we answer
-const STILL_TALKING_MS = 1300; // same, when the browser has not finalised the words yet
+const END_OF_TURN_MS = 1000;  // silence after the last final words before she answers
+const STILL_TALKING_MS = 1600; // same, when the browser has not finalised the words yet
 const ECHO_TAIL_MS = 1500;    // after she stops, her last words can still arrive from the recogniser
 
 const el = {
@@ -34,6 +34,7 @@ const HINTS = {
 
 function setState(s) {
   if (!call) return;
+  if (call.state !== s) dbg('state ' + s);
   call.state = s;
   el.call.dataset.state = s;
   el.stateLabel.textContent = LABELS[s] || s;
@@ -120,66 +121,96 @@ function animate() {
 requestAnimationFrame(animate);
 
 // ---------- speech recognition (hands-free) ----------
-let rec = null, seen = 0, ignoreBefore = 0, endTimer = 0, echoRef = '', echoUntil = 0;
+// Every recogniser result gets a verdict once it is final: 'echo' (her own voice through the speakers) or 'caller'.
+// Nothing the caller says is thrown away: words said while she talks or thinks stay pending and become the next turn.
+let rec = null, results = [], consumed = 0, speakFrom = 0, endTimer = 0, echoRef = '', echoUntil = 0, carry = '';
+const verdicts = new Map();
+const debug = new URLSearchParams(location.search).has('debug');
+const dbgBox = debug ? document.body.appendChild(Object.assign(document.createElement('pre'), { className: 'debug' })) : null;
+function dbg(msg) {
+  if (!dbgBox) return;
+  const t = ((performance.now() / 1000) % 1000).toFixed(1);
+  dbgBox.textContent = `${t} ${msg}\n` + dbgBox.textContent.slice(0, 6000);
+}
 
 function recStart() {
   if (!Rec || !call || call.mode !== 'live' || call.muted || rec || call.state === 'ended') return;
   const r = new Rec();
   r.lang = 'en-IN'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
-  r.onresult = onResult;
+  r.onresult = (ev) => { if (ev.target === rec) { results = ev.results; update(); } };
   r.onerror = (ev) => {
+    dbg('rec error ' + ev.error);
     if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') micBlocked();
     else if (ev.error === 'network') addTurn('event', 'Speech recognition needs an internet connection. You can type instead.', 'err');
   };
   r.onend = () => {
     if (rec !== r) return;
     rec = null;
-    // Chrome ends continuous recognition after a stretch of silence: reopen it while the call is live
-    if (call && call.mode === 'live' && !call.muted && call.state !== 'ended') setTimeout(recStart, 120);
+    // Chrome ends continuous recognition after a stretch of silence: keep what was not answered yet, then reopen
+    carry = pending();
+    results = []; consumed = 0; speakFrom = 0; verdicts.clear();
+    dbg('rec end' + (carry ? ` (carry "${carry}")` : ''));
+    if (call && call.mode === 'live' && !call.muted && call.state !== 'ended') setTimeout(recStart, 60);
   };
-  rec = r; seen = 0; ignoreBefore = 0;
-  try { r.start(); } catch (_) { rec = null; }
+  rec = r; results = []; consumed = 0; speakFrom = 0; verdicts.clear();
+  try { r.start(); dbg('rec start'); } catch (_) { rec = null; }
 }
 function recStop() {
   const r = rec;
   rec = null;
   clearTimeout(endTimer);
+  results = []; consumed = 0; speakFrom = 0; verdicts.clear(); carry = '';
   if (r) { try { r.abort(); } catch (_) {} }
 }
 
-function onResult(ev) {
-  if (!call || ev.target !== rec) return;
-  seen = ev.results.length;
-  if (call.state === 'thinking' || call.state === 'ringing') { ignoreBefore = seen; return; }
-  const ref = voice.saying || (Date.now() < echoUntil ? echoRef : '');
-  let fin = '', interim = '', first = -1;
-  for (let i = ignoreBefore; i < ev.results.length; i++) {
-    const seg = ev.results[i][0].transcript.trim();
+function echoRefNow() { return voice.saying || (Date.now() < echoUntil ? echoRef : ''); }
+
+/** Caller words not answered yet (from index `from`), echo removed. */
+function pending(from = consumed) {
+  const ref = echoRefNow();
+  const parts = from === consumed && carry ? [carry] : [];
+  for (let i = from; i < results.length; i++) {
+    const r = results[i], seg = r[0].transcript.trim();
     if (!seg) continue;
-    if (ref && isEcho(seg, ref)) { if (ev.results[i].isFinal && first < 0) ignoreBefore = i + 1; continue; }
-    if (first < 0) first = i;
-    if (ev.results[i].isFinal) fin += seg + ' '; else interim += seg + ' ';
+    let v = verdicts.get(i);
+    if (!v) {
+      v = ref && isEcho(seg, ref) ? 'echo' : 'caller';
+      if (r.isFinal) { verdicts.set(i, v); dbg(`final #${i} [${v}] "${seg}"`); }
+    }
+    if (v === 'caller') parts.push(seg);
   }
-  const heard = (fin + interim).trim();
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+const lastIsInterim = () => results.length > consumed && !results[results.length - 1].isFinal;
+
+function update() {
+  if (!call || call.mode !== 'live') return;
+  const heard = pending();
   if (!heard) return;
+  if (call.state === 'thinking' || call.state === 'ringing') return; // kept: it is answered after her reply
   if (call.state === 'speaking') {
-    if (heard.split(/\s+/).length < 2) return; // one word while she talks is more likely noise than a real interruption
+    // barge-in: two or more words of the caller that started while she was talking
+    const fresh = pending(Math.max(speakFrom, consumed));
+    if (fresh.split(/\s+/).length < 2) return;
+    dbg(`barge-in "${fresh}"`);
     voice.cancel();
     el.log.lastElementChild?.classList.add('cut');
-    if (first > ignoreBefore) ignoreBefore = first;
     setState('listening');
   }
   if (call.state !== 'listening') return;
   el.caption.textContent = heard;
   clearTimeout(endTimer);
-  endTimer = setTimeout(() => commit(heard), interim ? STILL_TALKING_MS : END_OF_TURN_MS);
+  endTimer = setTimeout(commit, lastIsInterim() ? STILL_TALKING_MS : END_OF_TURN_MS);
 }
 
-function commit(text) {
+function commit() {
   if (!call || call.state !== 'listening') return;
   clearTimeout(endTimer);
-  ignoreBefore = seen;
+  const text = pending();
+  if (!text) return;
+  consumed = results.length; carry = '';
   el.caption.textContent = '';
+  dbg(`turn "${text}"`);
   turn(text);
 }
 
@@ -226,12 +257,13 @@ async function turn(text, alreadyShown = false) {
 /** Say something as the receptionist; returns false when the caller cut in. */
 async function say(text) {
   setState('speaking');
-  ignoreBefore = seen;
+  speakFrom = results.length;
+  echoRef = text; echoUntil = Infinity;
   const finished = await voice.speak(text);
-  echoRef = text; echoUntil = Date.now() + ECHO_TAIL_MS;
+  echoUntil = Date.now() + ECHO_TAIL_MS;
   if (finished && call && call.state === 'speaking') {
-    ignoreBefore = seen;
     setState(call.muted ? 'muted' : 'listening');
+    update(); // anything the caller said meanwhile is answered now
   }
   return finished;
 }
@@ -339,7 +371,7 @@ el.say.addEventListener('submit', (ev) => {
   el.text.value = '';
   if (call.state === 'speaking') { voice.cancel(); el.log.lastElementChild?.classList.add('cut'); }
   clearTimeout(endTimer);
-  ignoreBefore = seen;
+  consumed = results.length; carry = '';
   el.caption.textContent = '';
   turn(t);
 });
