@@ -79,6 +79,32 @@ export function isEcho(heard, spoken) {
   return hp.filter((x) => pairs.has(x)).length / hp.length >= 0.6;
 }
 
+/**
+ * Should words heard while she is talking stop her? Only when at least two of them are words she is not saying:
+ * echo through laptop speakers often comes back misheard ("Hi, thanks for calling" -> "hi friends").
+ */
+export function isBargeIn(heard, spoken) {
+  const h = words(heard);
+  if (h.length < 2) return false;
+  if (isEcho(heard, spoken)) return false;
+  const said = new Set(words(spoken));
+  const novel = h.filter((w) => !said.has(w));
+  return novel.length >= 2 && novel.length / h.length >= 0.5;
+}
+
+/**
+ * Looser echo test for chunks heard while she is actually talking: her voice through laptop speakers comes back
+ * misheard, so a chunk that shares her words and adds at most one new word ("hi friends" for "Hi, thanks") is echo.
+ * A chunk with none of her words ("hello", "yes") is the caller.
+ */
+export function isEchoWhileSpeaking(heard, spoken) {
+  if (isEcho(heard, spoken)) return true;
+  const said = new Set(words(spoken));
+  const h = words(heard);
+  const shared = h.filter((w) => said.has(w)).length;
+  return shared > 0 && h.length - shared < 2;
+}
+
 /** 0:07, 1:42, 12:03 */
 export function formatClock(seconds) {
   const s = Math.max(0, Math.floor(seconds));

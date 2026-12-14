@@ -68,3 +68,22 @@ test('long sentences are cut at commas for the CPU voice', async () => {
     'Thank you for calling Lakeside Physio. I can book, move or cancel an appointment, or answer questions about prices, opening hours and how to find us. How can I help?');
   assert.equal(c[c.length - 1].pause, 0.22);
 });
+
+test('misheard echo does not count as an interruption; a real one does', async () => {
+  const { isBargeIn } = await import('../../src/receptionist/static/voice-core.js');
+  const greeting = 'Hi, thanks for calling Lakeside Physio. How can I help you today?';
+  assert.equal(isBargeIn('hi friends', greeting), false);            // seen in a real call log
+  assert.equal(isBargeIn('how can I help you', greeting), false);
+  assert.equal(isBargeIn('hello', greeting), false);                 // one word
+  assert.equal(isBargeIn('sorry can I book for Friday', greeting), true);
+  assert.equal(isBargeIn('wait wait stop', 'Your appointment is on Monday at 10 AM.'), true);
+});
+
+test('while she talks, misheard echo is echo but the caller is not', async () => {
+  const { isEchoWhileSpeaking } = await import('../../src/receptionist/static/voice-core.js');
+  const greeting = 'Hi, thanks for calling Lakeside Physio. How can I help you today?';
+  assert.equal(isEchoWhileSpeaking('hi friends', greeting), true);
+  assert.equal(isEchoWhileSpeaking('hello', greeting), false);
+  assert.equal(isEchoWhileSpeaking('can you hear me', greeting), false);
+  assert.equal(isEchoWhileSpeaking('yes', 'Shall I book it?'), false);
+});

@@ -3,13 +3,13 @@
 // The mic stays open while she talks so the caller can cut in (barge-in); what the mic hears that matches her own
 // words is treated as echo and ignored. All text goes into the page with textContent (never innerHTML).
 import { Voice } from './voice.js';
-import { pickFiller, isEcho, formatClock } from './voice-core.js';
+import { pickFiller, isEcho, isEchoWhileSpeaking, isBargeIn, formatClock } from './voice-core.js';
 
 const $ = (s) => document.querySelector(s);
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const END_OF_TURN_MS = 1000;  // silence after the last final words before she answers
 const STILL_TALKING_MS = 1600; // same, when the browser has not finalised the words yet
-const ECHO_TAIL_MS = 1500;    // after she stops, her last words can still arrive from the recogniser
+const ECHO_TAIL_MS = 3000;    // after she stops, her last words can still arrive from the recogniser
 
 const el = {
   call: $('#call'), stateLabel: $('#state-label'), timer: $('#timer'), orb: $('#orb'), headline: $('#headline'),
@@ -119,39 +119,69 @@ function dbg(msg) {
   dbgBox.textContent = `${t} ${msg}\n` + dbgBox.textContent.slice(0, 6000);
 }
 
+let lastEvent = 0, sessionStart = 0;
+const FATAL = new Set(['not-allowed', 'service-not-allowed', 'audio-capture', 'network']);
+
 function recStart() {
   if (!Rec || !call || call.mode !== 'live' || call.muted || rec || call.state === 'ended') return;
   const r = new Rec();
   r.lang = 'en-IN'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
-  r.onresult = (ev) => { if (ev.target === rec) { results = ev.results; lastHeard = Date.now(); update(); } };
-  r.onaudiostart = () => { dbg('mic audio started'); micStatus('Mic on'); };
-  r.onsoundstart = () => { soundOn = true; dbg('sound'); };
+  const alive = () => { if (rec === r) lastEvent = Date.now(); };
+  r.onresult = (ev) => {
+    if (rec !== r) return;
+    alive(); results = ev.results; lastHeard = Date.now();
+    const last = ev.results[ev.results.length - 1];
+    if (last && !last.isFinal) dbg(`hearing "${last[0].transcript.trim()}"`);
+    update();
+  };
+  r.onaudiostart = () => { alive(); dbg('mic audio started'); micStatus('Mic on'); };
+  r.onsoundstart = () => { alive(); soundOn = true; };
   r.onsoundend = () => { soundOn = false; };
-  r.onspeechstart = () => { dbg('speech detected'); micStatus('Hearing you'); };
+  r.onspeechstart = () => { alive(); micStatus('Hearing you'); };
   r.onspeechend = () => micStatus('Mic on');
   r.onerror = (ev) => {
+    if (rec !== r) return;
     dbg('rec error ' + ev.error);
-    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') micBlocked();
-    else if (ev.error === 'network') {
+    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') return micBlocked();
+    if (ev.error === 'network') {
       addTurn('event', 'Speech recognition is not available (needs internet, and Google Chrome or Edge: Brave, Arc and Opera do not support it). You can type instead.', 'err');
       micStatus('Speech service unavailable');
     } else if (ev.error === 'audio-capture') {
       addTurn('event', 'No microphone found. Check the input device in System Settings > Sound, or type instead.', 'err');
       micStatus('No microphone');
     }
+    // Chrome does not always fire onend after an error: restart here ("aborted", "no-speech" ...)
+    if (!FATAL.has(ev.error)) restartRec('error ' + ev.error);
   };
-  r.onend = () => {
-    if (rec !== r) return;
-    rec = null;
-    // Chrome ends continuous recognition after a stretch of silence: keep what was not answered yet, then reopen
-    carry = pending();
-    results = []; consumed = 0; speakFrom = 0; verdicts.clear();
-    dbg('rec end' + (carry ? ` (carry "${carry}")` : ''));
-    if (call && call.mode === 'live' && !call.muted && call.state !== 'ended') setTimeout(recStart, 60);
-  };
+  r.onend = () => { if (rec === r) restartRec('ended'); };
   rec = r; results = []; consumed = 0; speakFrom = 0; verdicts.clear();
+  lastEvent = sessionStart = Date.now();
   try { r.start(); dbg('rec start'); } catch (_) { rec = null; }
 }
+
+/** Throw away the current session (keeping words not answered yet) and open a new one. */
+function restartRec(why) {
+  const r = rec;
+  if (!r) return;
+  carry = pending();
+  rec = null;
+  results = []; consumed = 0; speakFrom = 0; verdicts.clear();
+  try { r.abort(); } catch (_) {}
+  dbg(`rec restart (${why})` + (carry ? ` carry "${carry}"` : ''));
+  if (call && call.mode === 'live' && !call.muted && call.state !== 'ended') setTimeout(recStart, 30);
+}
+
+// Watchdog: Chrome's recogniser can go quiet without any error. While a call is live, reopen a session that has
+// given no sign of life for 6 s (harmless in a quiet room), or that is older than 45 s while nobody is talking.
+setInterval(() => {
+  if (!call || call.mode !== 'live' || call.muted || call.state === 'ended') return;
+  if (!rec) { if (call.state === 'listening' || call.state === 'speaking') recStart(); return; }
+  if (pending() || call.state === 'thinking') return;
+  const now = Date.now();
+  if (now - lastEvent > 6000) restartRec('no events for 6 s');
+  else if (call.state === 'listening' && now - sessionStart > 45000 && now - lastHeard > 3000) restartRec('session age');
+}, 2000);
+
 function recStop() {
   const r = rec;
   rec = null;
@@ -165,15 +195,16 @@ function micStatus(t) { const m = document.getElementById('micstat'); if (m) m.t
 function echoRefNow() { return voice.saying || (Date.now() < echoUntil ? echoRef : ''); }
 
 /** Caller words not answered yet (from index `from`), echo removed. */
-function pending(from = consumed) {
+function pending(from = consumed, withCarry = true) {
   const ref = echoRefNow();
-  const parts = from === consumed && carry ? [carry] : [];
+  const parts = withCarry && carry ? [carry] : [];
   for (let i = from; i < results.length; i++) {
     const r = results[i], seg = r[0].transcript.trim();
     if (!seg) continue;
     let v = verdicts.get(i);
     if (!v) {
-      v = ref && isEcho(seg, ref) ? 'echo' : 'caller';
+      const echo = voice.saying ? isEchoWhileSpeaking(seg, voice.saying) : ref && isEcho(seg, ref);
+      v = echo ? 'echo' : 'caller';
       if (r.isFinal) { verdicts.set(i, v); dbg(`final #${i} [${v}] "${seg}"`); }
     }
     if (v === 'caller') parts.push(seg);
@@ -189,8 +220,8 @@ function update() {
   if (call.state === 'thinking' || call.state === 'ringing') return; // kept: it is answered after her reply
   if (call.state === 'speaking') {
     // barge-in: two or more words of the caller that started while she was talking
-    const fresh = pending(Math.max(speakFrom, consumed));
-    if (fresh.split(/\s+/).length < 2) return;
+    const fresh = pending(Math.max(speakFrom, consumed), false);
+    if (!isBargeIn(fresh, voice.saying)) return; // too short, or mostly her own (misheard) words
     dbg(`barge-in "${fresh}"`);
     voice.cancel();
     el.log.lastElementChild?.classList.add('cut');
@@ -255,6 +286,8 @@ async function turn(text, alreadyShown = false) {
 
 /** Say something as the receptionist; returns false when the caller cut in. */
 async function say(text) {
+  // a clean recogniser session for each of her turns (Chrome's can stall after a while); unanswered words are kept
+  if (rec && call?.mode === 'live') restartRec('her turn');
   setState('speaking');
   speakFrom = results.length;
   echoRef = text; echoUntil = Infinity;

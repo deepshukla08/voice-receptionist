@@ -63,7 +63,7 @@ configured. Call state is in memory (one process); use Redis for several workers
 
 ## Test and lint
     uv run pytest -q        # 81 tests: booking rules, dates, parsers (fake model clients), whole calls, API, TwiML
-    node --test tests/js    # call page logic: sentence chunks, fillers, echo detection, voice ranking
+    node --test tests/js    # call page logic: sentence chunks, fillers, echo and barge-in rules, voice ranking
     uv run ruff check .
     uv run mypy src
 
