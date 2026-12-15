@@ -76,14 +76,15 @@ async function load() {
 }
 
 // ---------------------------------------------------------------- transcript
-function bubble(who, turn, text, { done, cut } = {}) {
+function bubble(who, turn, text, { done, cut, before } = {}) {
   const key = `${who}-${turn}`;
   let li = bubbles[key];
   if (!li) {
     li = document.createElement('li');
     li.className = who;
     li.innerHTML = `<span class="who">${who === 'agent' ? 'Receptionist' : 'You'}</span><div class="bubble"></div>`;
-    $('log').append(li);
+    const anchor = before !== null && before !== undefined ? bubbles[`agent-${before}`] : null;
+    if (anchor) anchor.before(li); else $('log').append(li);
     bubbles[key] = li;
     $('empty').hidden = true;
   }
@@ -184,9 +185,13 @@ async function runTool(c, callId, { id, name, args }) {
   } else if (name === 'check_availability') {
     tag.textContent += result.available === true ? ' · free' : result.available === false ? ' · not free' : '';
   }
-  // she has already said goodbye / "please hold" before these two: no reply to her (it would make her talk again)
-  if (name === 'end_call') { c.hangUpAfterSpeech('agent'); return; }
-  if (name === 'transfer_to_human') { outcome = outcome || { kind: 'handoff' }; c.hangUpAfterSpeech('handoff'); return; }
+  // ending tools don't block her: she says goodbye / "please hold" while they run. No reply (even a SILENT one makes
+  // her say goodbye again in a real call); hang up once her turn is over and the audio has played out
+  if (name === 'end_call' || name === 'transfer_to_human') {
+    if (name === 'transfer_to_human') outcome = outcome || { kind: 'handoff' };
+    c.hangUpAfterSpeech(name === 'end_call' ? 'agent' : 'handoff');
+    return;
+  }
   c.toolResult(id, name, result);
   if (c.ended && outcome) renderOutcome();   // a booking that finished after the caller hung up
 }

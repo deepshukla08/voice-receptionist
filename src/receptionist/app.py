@@ -288,7 +288,10 @@ def create_app(biz: business.Business | None = None, db_path: str | None = None,
         live_calls[cid] = LiveCall(agent=aid, started=time.time())
         while len(live_calls) > MAX_CALLS:
             live_calls.popitem(last=False)
-        return {"call": cid, "token": tok, "ws_url": live.WS_URL, "setup": setup, "greet": live.GREET,
+        # the token carries the whole setup and Google applies that one (checked with a real token: a different
+        # setup from the browser is ignored), so the browser only names the model: instructions, the owner's rules
+        # and documents never reach the caller's browser
+        return {"call": cid, "token": tok, "ws_url": live.WS_URL, "setup": {"model": setup["model"]}, "greet": live.GREET,
                 "max_call_seconds": call_seconds}
 
     @app.post("/api/live/{cid}/tool")

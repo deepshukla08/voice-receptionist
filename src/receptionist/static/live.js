@@ -35,6 +35,8 @@ export class LiveCall extends EventTarget {
     this.cancelled = new Set();     // tool calls Gemini withdrew (the caller interrupted while they ran)
     this.dropAgentText = false;     // after an interruption: ignore late transcript of the words that were never played
     this.cutTurn = false;
+    this.turnDone = true;           // Gemini finished its current turn (turnComplete)
+    this.agentOpen = false;         // her current bubble is still being spoken
     this.state = 'connecting';
     this.muted = false;
     this.sources = new Set();
@@ -136,8 +138,12 @@ export class LiveCall extends EventTarget {
     const sc = m.serverContent;
     if (!sc) return;
     if (sc.inputTranscription && sc.inputTranscription.text) {
+      // the transcript of what the caller said often arrives after she has started answering: words that arrive
+      // early in her answer belong to the caller's previous turn, so their bubble goes above hers
+      const late = this.state === 'speaking' && !this.callerText && performance.now() - this.agentStartedAt < 2500;
+      if (late && this.lateFor !== this.agentTurn) { this.lateFor = this.agentTurn; this.lateCaller = true; }
       this.callerText += sc.inputTranscription.text;
-      this.emit('caller', { turn: this.callerTurn, text: this.callerText.trim(), done: false });
+      this.emit('caller', { turn: this.callerTurn, text: this.callerText.trim(), done: false, before: this.lateCaller ? this.agentTurn : null });
       if (this.state !== 'speaking') this.setState('listening');
     }
     if (sc.interrupted) {
@@ -152,17 +158,24 @@ export class LiveCall extends EventTarget {
       for (const p of sc.modelTurn.parts) {
         if (p.inlineData && p.inlineData.data) {
           if (this.state !== 'speaking') this.closeCaller();
-          this.dropAgentText = false; this.cutTurn = false;
+          this.startAgentTurn();
+          this.dropAgentText = false; this.cutTurn = false; this.turnDone = false;
           this.play(p.inlineData.data);
         }
       }
     }
     if (sc.outputTranscription && sc.outputTranscription.text && !this.dropAgentText) {
       if (this.state !== 'speaking') this.closeCaller();
-      this.agentText += sc.outputTranscription.text;
+      this.startAgentTurn();
+      const piece = sc.outputTranscription.text;
+      // her speech before and after a tool call is one bubble: keep a space between the two parts
+      if (this.agentText && !/\s$/.test(this.agentText) && !/^\s/.test(piece)) this.agentText += ' ';
+      this.agentText += piece;
       this.emit('agent', { turn: this.agentTurn, text: this.agentText.trim(), done: false });
     }
     if (sc.turnComplete) {
+      this.turnDone = true;
+      this.agentOpen = false;
       this.closeAgent(false);
       // words the caller said during her turn without stopping her ("mm-hm") are their own bubble; after an
       // interruption the caller is still talking, so their bubble stays open
@@ -171,12 +184,21 @@ export class LiveCall extends EventTarget {
     }
   }
 
+  // each new turn of hers is a new bubble (Gemini can answer twice without the caller speaking in between)
+  startAgentTurn() {
+    if (this.agentOpen) return;
+    this.agentOpen = true;
+    this.agentStartedAt = performance.now();
+    if (this.agentText) { this.agentText = ''; this.agentTurn++; }
+  }
+
   // the caller finished a turn: their bubble is final, and whatever she says next is a new bubble
   closeCaller() {
     if (!this.callerText.trim()) { this.callerText = ''; return; }
-    this.emit('caller', { turn: this.callerTurn, text: this.callerText.trim(), done: true });
-    this.callerText = ''; this.callerTurn++;
-    this.agentText = ''; this.agentTurn++;
+    const late = this.lateCaller;
+    this.emit('caller', { turn: this.callerTurn, text: this.callerText.trim(), done: true, before: late ? this.lateFor : null });
+    this.callerText = ''; this.callerTurn++; this.lateCaller = false;
+    if (!late) { this.agentText = ''; this.agentTurn++; this.agentOpen = false; }
   }
 
   closeAgent(cut) {
@@ -258,7 +280,7 @@ export class LiveCall extends EventTarget {
     const tick = () => {
       if (this.ended) return;
       const now = performance.now();
-      if (this.sources.size) quietSince = 0;
+      if (this.sources.size || !this.turnDone) quietSince = 0;
       else if (!quietSince) quietSince = now;
       if ((quietSince && now - quietSince >= quietMs) || now - t0 >= maxMs) { this.finish(reason); return; }
       setTimeout(tick, 100);

@@ -42,7 +42,9 @@ def test_setup_shape(biz):
     assert s["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Kore"
     decls = s["tools"][0]["functionDeclarations"]
     assert {d["name"] for d in decls} >= {"check_availability", "book_appointment", "cancel_appointment"}
-    assert all(d["behavior"] == "BLOCKING" for d in decls)
+    behavior = {d["name"]: d["behavior"] for d in decls}
+    assert behavior.pop("end_call") == behavior.pop("transfer_to_human") == "NON_BLOCKING"   # she says goodbye meanwhile
+    assert set(behavior.values()) == {"BLOCKING"}
     svc = next(d for d in decls if d["name"] == "book_appointment")["parameters"]["properties"]["service"]
     assert svc["enum"] == ["assessment", "followup", "massage"]
     assert "inputAudioTranscription" in s and "outputAudioTranscription" in s
@@ -220,10 +222,11 @@ def test_create_agent_with_files_then_call_it(api):
     assert info["services"][0] == {"name": "Haircut", "minutes": 45, "price": "900 rupees"} and not info["demo"]
     call = api.post(f"/api/agents/{aid}/calls").json()
     assert call["token"] == "auth_tokens/abc123" and call["ws_url"].startswith("wss://") and call["max_call_seconds"] == 180
-    text = call["setup"]["systemInstruction"]["parts"][0]["text"]
+    locked = json.loads(api.seen[0].content)["bidiGenerateContentSetup"]      # what the token carries
+    text = locked["systemInstruction"]["parts"][0]["text"]
     assert "Beard trim 300 rupees" in text and "closed on Mondays" in text and "Mention the patch test." in text
-    # the token was locked to exactly the setup the browser got
-    assert json.loads(api.seen[0].content)["bidiGenerateContentSetup"] == call["setup"]
+    # the browser only gets the model name: the owner's instructions and documents stay on the server
+    assert call["setup"] == {"model": "models/gemini-4-live"} and "patch test" not in json.dumps(call)
     # its own calendar: book through the tool endpoint
     book = api.post(f"/api/live/{call['call']}/tool", json={"name": "book_appointment", "args": {
         "service": "haircut", "date": "2026-12-15", "time": "10:00", "name": "Deep", "confirmed": True}}).json()["result"]

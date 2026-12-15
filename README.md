@@ -73,5 +73,10 @@ The browser side was tested in Chrome against a stand-in Gemini WebSocket (43 ch
 format and rate, playback, interruption and late transcript, tool round trips and cancellations, end of call, mute,
 dropped connections, refused starts, blocked mic, call limit, the setup page).
 
+Real calls: Scripted callers (recorded speech as Chrome's microphone) were run against the real
+Gemini Live: a full booking, and a questions call including one she must not answer (she said she did not know).
+With a real token, a browser that sends its own instructions is ignored, and Google closes the session at the call
+limit. Not yet tried with a person on laptop speakers (echo), on Safari or on a phone.
+
 Screenshots: [call](docs/screenshots/call.png), [setup](docs/screenshots/setup.png), [phone width](docs/screenshots/call-phone.png).
 Case study: [docs/case-study.md](docs/case-study.md).

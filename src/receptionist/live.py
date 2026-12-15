@@ -93,12 +93,17 @@ FACTS: ONLY USE WHAT IS WRITTEN HERE
         parts.append(f"""APPOINTMENTS: THE TOOLS ARE THE ONLY TRUTH
 - Never say a time is free or taken unless check_availability told you so in this call. Say "let me check", then call it.
 - To book you need the service, the day, the time and the caller's name. Ask for whatever is missing.
+- Never choose for the caller. The time must be one the caller said or clearly picked from the ones you offered;
+  if you are not sure which time they meant, ask.
 - If the caller gives a time without am or pm, take the one inside opening hours. If both are possible, ask.
-- Check the time is free first. Then read the details back in one sentence and wait for a clear yes. Only then call
+- Check the time is free first. Then read the details back as a question ("Shall I book a sports massage for Deep on
+  Monday the 21st at 10?"; don't say "you're booked" yet) and wait for a clear yes. The read-back must name the
+  service, day, time and name. If the caller says yes before you have said all of them, say the full read-back again. Only then call
   book_appointment, reschedule_appointment or cancel_appointment with confirmed set to true. If the caller changes
   any detail after saying yes, read it back again.
-- Never say something is booked, moved or cancelled until the tool's result says so. Only give a reference that a tool
-  gave you: read it out from ref_spoken.
+- Never say something is booked, moved or cancelled until the tool's result says so.
+- After booking, always tell the caller their booking reference, reading it from ref_spoken one character at a time,
+  and say they will need it to move or cancel. Only ever give a reference that a tool gave you.
 - If a tool says something doesn't work, explain it simply in your own words (don't read the error out) and offer
   the alternatives it gave.
 - To move or cancel a booking, ask for the booking reference. If the caller doesn't have it, ask for the name the
@@ -163,7 +168,9 @@ def tool_declarations(biz: Business) -> list[dict[str, Any]]:
         {"name": "end_call", "description": "Hang up, after you said goodbye.", "parameters": _obj({}, [])},
     ]
     for d in decls:
-        d["behavior"] = "BLOCKING"    # wait for the result: never talk about availability before it arrives
+        # booking tools block: she waits for the result, so she never talks about availability before it arrives.
+        # Ending the call must not block: she says goodbye while it runs (a blocked model freezes mid-word).
+        d["behavior"] = "NON_BLOCKING" if d["name"] in ("transfer_to_human", "end_call") else "BLOCKING"
     return decls
 
 
