@@ -9,6 +9,7 @@ import io
 import re
 import secrets
 import threading
+import time as time_
 from datetime import time
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -24,7 +25,8 @@ MAX_AGENTS = 500
 MAX_KNOWLEDGE = 60_000          # characters: about 20 pages; it all goes into the model's instructions
 MAX_FILE_BYTES = 5 * 1024 * 1024
 TEXT_TYPES = (".txt", ".md", ".csv")
-_ID = re.compile(r"^[A-Za-z0-9_-]{6,32}$")
+_ID = re.compile(r"[A-Za-z0-9_-]{6,32}")
+AGENT_TTL_DAYS = 14             # receptionists made on the public demo are deleted after this
 
 
 class UploadError(ValueError):
@@ -84,8 +86,9 @@ class AgentDraft(BaseModel):
                         voice=self.voice, can_book=self.can_book)
 
 
-def extract_text(filename: str, data: bytes) -> str:
-    """Plain text from an uploaded .txt/.md/.csv/.pdf file."""
+def extract_text(filename: str, data: bytes, limit: int = MAX_KNOWLEDGE + 1) -> str:
+    """Plain text from an uploaded .txt/.md/.csv/.pdf file. PDFs stop being read once `limit` characters are found
+    (the caller refuses more than that anyway). Run it off the event loop: PDF parsing is CPU-bound."""
     if len(data) > MAX_FILE_BYTES:
         raise UploadError(f"{filename} is larger than 5 MB.")
     low = filename.lower()
@@ -96,12 +99,16 @@ def extract_text(filename: str, data: bytes) -> str:
             return data.decode("latin-1")
     if low.endswith(".pdf"):
         from pypdf import PdfReader
-        from pypdf.errors import PdfReadError
+        parts: list[str] = []
         try:
             reader = PdfReader(io.BytesIO(data))
-            text = "\n".join((page.extract_text() or "") for page in reader.pages[:100])
-        except (PdfReadError, ValueError, KeyError) as ex:
+            for page in reader.pages[:100]:
+                parts.append(page.extract_text() or "")
+                if sum(map(len, parts)) > limit:
+                    break
+        except Exception as ex:  # pypdf raises many exception types on hostile or broken files
             raise UploadError(f"Could not read {filename} as a PDF.") from ex
+        text = "\n".join(parts)
         if not text.strip():
             raise UploadError(f"{filename} has no text in it (it may be a scan). Paste the text instead.")
         return text
@@ -119,7 +126,7 @@ class AgentStore:
     def get(self, aid: str) -> Business | None:
         if aid == BUILTIN_ID:
             return self._builtin
-        if not _ID.match(aid):
+        if not _ID.fullmatch(aid):
             return None
         path = self.root / f"{aid}.json"
         if not path.is_file():
@@ -128,11 +135,25 @@ class AgentStore:
 
     def create(self, biz: Business) -> str:
         with self._lock:
+            self._expire()
             if sum(1 for _ in self.root.glob("*.json")) >= MAX_AGENTS:
                 raise UploadError("This demo has reached its limit of receptionists. Please try again later.")
             aid = secrets.token_urlsafe(9)
             (self.root / f"{aid}.json").write_text(biz.model_dump_json(indent=2), encoding="utf-8")
         return aid
+
+    def _expire(self) -> None:
+        """Delete receptionists (and their calendars) older than AGENT_TTL_DAYS."""
+        cutoff = time_.time() - AGENT_TTL_DAYS * 86_400
+        for path in self.root.glob("*.json"):
+            if path.stat().st_mtime < cutoff:
+                aid = path.stem
+                cal = self._cals.pop(aid, None)
+                if cal is not None:
+                    cal.con.close()
+                path.unlink(missing_ok=True)
+                for extra in self.root.glob(f"{aid}.db*"):
+                    extra.unlink(missing_ok=True)
 
     def calendar(self, aid: str, biz: Business) -> booking.Calendar:
         with self._lock:

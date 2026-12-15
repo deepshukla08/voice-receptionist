@@ -26,9 +26,15 @@ const b64 = {
 };
 
 export class LiveCall extends EventTarget {
-  constructor({ wsUrl, token, setup, greet }) {
+  // outCtx / micCtx: AudioContexts the page created inside the click handler (Safari only lets audio start from
+  // a user gesture, and the gesture has expired by the time the mic permission and the token have arrived)
+  constructor({ wsUrl, token, setup, greet, outCtx, micCtx }) {
     super();
     this.wsUrl = wsUrl; this.token = token; this.setup = setup; this.greet = greet;
+    this.out = outCtx; this.mic = micCtx;
+    this.cancelled = new Set();     // tool calls Gemini withdrew (the caller interrupted while they ran)
+    this.dropAgentText = false;     // after an interruption: ignore late transcript of the words that were never played
+    this.cutTurn = false;
     this.state = 'connecting';
     this.muted = false;
     this.sources = new Set();
@@ -56,12 +62,12 @@ export class LiveCall extends EventTarget {
     const st = track && track.getSettings ? track.getSettings() : {};
     this.log(`mic: echoCancellation=${st.echoCancellation} noiseSuppression=${st.noiseSuppression} rate=${st.sampleRate}`);
 
-    this.out = new AudioContext({ sampleRate: 24000 });
+    this.out = this.out || new AudioContext({ sampleRate: 24000 });
     this.outGain = this.out.createGain();
     this.outAn = this.out.createAnalyser(); this.outAn.fftSize = 512;
     this.outGain.connect(this.outAn); this.outAn.connect(this.out.destination);
 
-    this.mic = new AudioContext();
+    this.mic = this.mic || new AudioContext();
     await this.mic.audioWorklet.addModule('/static/mic-worklet.js');
     this.micSrc = this.mic.createMediaStreamSource(stream);
     this.micNode = new AudioWorkletNode(this.mic, 'mic-16k');
@@ -113,7 +119,7 @@ export class LiveCall extends EventTarget {
     }
     if (m.toolCall) {
       this.closeCaller();
-      this.setState('thinking');
+      if (!this.sources.size) this.setState('thinking');   // she may still be saying "let me check"
       for (const fc of m.toolCall.functionCalls || []) {
         this.pendingTools++;
         this.log(`tool ${fc.name} ${JSON.stringify(fc.args || {})}`);
@@ -121,7 +127,11 @@ export class LiveCall extends EventTarget {
       }
       return;
     }
-    if (m.toolCallCancellation) { this.log('tool cancelled ' + JSON.stringify(m.toolCallCancellation.ids)); return; }
+    if (m.toolCallCancellation) {
+      for (const id of m.toolCallCancellation.ids || []) this.cancelled.add(id);
+      this.log('tool cancelled ' + JSON.stringify(m.toolCallCancellation.ids));
+      return;
+    }
     if (m.goAway) { this.log('goAway ' + m.goAway.timeLeft); return; }
     const sc = m.serverContent;
     if (!sc) return;
@@ -135,23 +145,28 @@ export class LiveCall extends EventTarget {
       this.stopPlayback();
       this.closeAgent(true);
       this.agentText = ''; this.agentTurn++;
+      this.dropAgentText = true; this.cutTurn = true;
       this.setState('listening');
     }
     if (sc.modelTurn && sc.modelTurn.parts) {
       for (const p of sc.modelTurn.parts) {
         if (p.inlineData && p.inlineData.data) {
           if (this.state !== 'speaking') this.closeCaller();
+          this.dropAgentText = false; this.cutTurn = false;
           this.play(p.inlineData.data);
         }
       }
     }
-    if (sc.outputTranscription && sc.outputTranscription.text) {
+    if (sc.outputTranscription && sc.outputTranscription.text && !this.dropAgentText) {
       if (this.state !== 'speaking') this.closeCaller();
       this.agentText += sc.outputTranscription.text;
       this.emit('agent', { turn: this.agentTurn, text: this.agentText.trim(), done: false });
     }
     if (sc.turnComplete) {
       this.closeAgent(false);
+      // words the caller said during her turn without stopping her ("mm-hm") are their own bubble; after an
+      // interruption the caller is still talking, so their bubble stays open
+      if (!this.cutTurn) this.closeCaller();
       this.afterPlayback(() => { if (this.state !== 'ended') this.setState('listening'); });
     }
   }
@@ -221,6 +236,13 @@ export class LiveCall extends EventTarget {
   toolResult(id, name, response) {
     this.pendingTools = Math.max(0, this.pendingTools - 1);
     if (!this.ws || this.ws.readyState !== 1) return;
+    if (this.cancelled.has(id)) {
+      // Gemini dropped this call, but our server already did it: tell her, so she doesn't think nothing happened
+      const done = response.booked ? `booked (reference ${response.ref}, ${response.when})`
+        : response.moved ? `moved to ${response.when} (reference ${response.ref})` : response.cancelled ? 'cancelled' : '';
+      if (done) this.ws.send(JSON.stringify({ realtimeInput: { text: `(System note: the appointment was already ${done}.)` } }));
+      return;
+    }
     this.ws.send(JSON.stringify({ toolResponse: { functionResponses: [{ id, name, response }] } }));
   }
 
@@ -229,18 +251,19 @@ export class LiveCall extends EventTarget {
     if (on && this.ready && this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
   }
 
-  // hang up once she has finished the sentence she is saying (at most `maxMs`)
-  hangUpAfterSpeech(reason, maxMs = 8000) {
-    let done = false;
-    const go = () => { if (!done) { done = true; this.finish(reason); } };
-    setTimeout(go, maxMs);
-    // the goodbye audio may still be on its way: wait for the turn to finish, then for the queue to drain
-    const check = () => {
-      if (done) return;
-      if (this.state !== 'speaking' && !this.sources.size) setTimeout(() => (this.sources.size ? this.afterPlayback(check) : go()), 600);
-      else this.afterPlayback(() => setTimeout(check, 300));
+  // hang up once she has finished what she is saying: no audio queued and none arriving for `quietMs` (at most `maxMs`)
+  hangUpAfterSpeech(reason, maxMs = 10000, quietMs = 900) {
+    const t0 = performance.now();
+    let quietSince = 0;
+    const tick = () => {
+      if (this.ended) return;
+      const now = performance.now();
+      if (this.sources.size) quietSince = 0;
+      else if (!quietSince) quietSince = now;
+      if ((quietSince && now - quietSince >= quietMs) || now - t0 >= maxMs) { this.finish(reason); return; }
+      setTimeout(tick, 100);
     };
-    setTimeout(check, 400);
+    tick();
   }
 
   finish(reason, error = '') {

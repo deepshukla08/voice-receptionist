@@ -105,6 +105,11 @@ function note(text, kind = '') {
 
 // ---------------------------------------------------------------- the call
 async function start() {
+  // audio must be started inside the click itself (Safari), before any await
+  const outCtx = new AudioContext({ sampleRate: 24000 });
+  const micCtx = new AudioContext();
+  outCtx.resume(); micCtx.resume();
+  const dropAudio = () => { outCtx.close(); micCtx.close(); };
   $('start').disabled = true;
   $('summary').hidden = true;
   $('log').innerHTML = '';
@@ -117,6 +122,7 @@ async function start() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch (_) {
+    dropAudio();
     return fail('Microphone blocked. Allow it in the address bar, then try again.');
   }
   let s;
@@ -126,10 +132,11 @@ async function start() {
     if (!r.ok) throw new Error(s.detail || 'Could not start the call.');
   } catch (ex) {
     stream.getTracks().forEach((t) => t.stop());
+    dropAudio();
     return fail(ex.message);
   }
   $('sub').textContent = 'Connected. Talk naturally: she stops when you speak.';
-  call = new LiveCall({ wsUrl: s.ws_url, token: s.token, setup: s.setup, greet: s.greet });
+  call = new LiveCall({ wsUrl: s.ws_url, token: s.token, setup: s.setup, greet: s.greet, outCtx, micCtx });
   call.addEventListener('log', (e) => log(e.detail.msg));
   call.addEventListener('state', (e) => setState(e.detail.state));
   call.addEventListener('caller', (e) => bubble('caller', e.detail.turn, e.detail.text, e.detail));
@@ -177,9 +184,19 @@ async function runTool(c, callId, { id, name, args }) {
   } else if (name === 'check_availability') {
     tag.textContent += result.available === true ? ' · free' : result.available === false ? ' · not free' : '';
   }
+  // she has already said goodbye / "please hold" before these two: no reply to her (it would make her talk again)
+  if (name === 'end_call') { c.hangUpAfterSpeech('agent'); return; }
+  if (name === 'transfer_to_human') { outcome = outcome || { kind: 'handoff' }; c.hangUpAfterSpeech('handoff'); return; }
   c.toolResult(id, name, result);
-  if (name === 'end_call') c.hangUpAfterSpeech('agent');
-  if (name === 'transfer_to_human') { outcome = outcome || { kind: 'handoff' }; c.hangUpAfterSpeech('handoff'); }
+  if (c.ended && outcome) renderOutcome();   // a booking that finished after the caller hung up
+}
+
+// the call could not start: back to the start screen with the reason
+function fail(msg) {
+  setState('idle');
+  $('headline').textContent = info ? `Call ${info.name}` : 'Call the front desk';
+  $('sub').textContent = msg;
+  $('start').disabled = false;
 }
 
 function hangUp() {
@@ -194,6 +211,14 @@ function ended({ reason, error }) {
   $('mute').setAttribute('aria-pressed', 'false');
   if (error) note(`The call dropped: ${error}`, 'err');
   if (reason === 'limit') note('Demo calls are limited to keep the demo free for everyone.');
+  renderOutcome();
+  $('summary').hidden = false;
+  $('headline').textContent = 'Call ended';
+  $('sub').textContent = error ? 'Something went wrong. Try calling again.' : 'Thanks for trying it.';
+  $('start').disabled = false;
+}
+
+function renderOutcome() {
   const o = outcome || {};
   const html = {
     booked: `<span class="tick"><svg class="i"><use href="#i-check"/></svg></span><div><b>Booked</b><span>${esc(o.service || '')} · ${esc(o.when || '')}<br>Reference ${esc(o.ref || '')}</span></div>`,
@@ -202,10 +227,6 @@ function ended({ reason, error }) {
     handoff: '<div><b>Passed to the team</b><span>In a real setup the call transfers to a person here.</span></div>',
   }[o.kind] || '<div><b>Call ended</b></div>';
   $('outcome').innerHTML = html;
-  $('summary').hidden = false;
-  $('headline').textContent = 'Call ended';
-  $('sub').textContent = error ? 'Something went wrong. Try calling again.' : 'Thanks for trying it.';
-  $('start').disabled = false;
 }
 
 $('start').addEventListener('click', start);

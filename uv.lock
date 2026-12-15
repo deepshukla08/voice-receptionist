@@ -1560,7 +1560,7 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.167.0" },
     { name = "httpx", specifier = "==0.29.0" },
     { name = "pydantic", specifier = "==2.14.4" },
-    { name = "pypdf", specifier = ">=7.4.0" },
+    { name = "pypdf", specifier = "==7.4.0" },
     { name = "python-multipart", specifier = "==0.0.34" },
     { name = "uvicorn", specifier = "==0.56.0" },
 ]

@@ -36,7 +36,7 @@ def test_everything_in_one_sentence(rec):
 
 def test_unavailable_time_offers_alternatives_and_picks_by_ordinal(rec, cal):
     c, r = talk(rec, ["book a first assessment tomorrow at 3pm"])
-    assert r[0].startswith("On Saturdays we see patients from 10:00 to 14:00. The nearest free times are Monday 14 December at 9 AM")
+    assert r[0].startswith("On Saturdays we are open from 10:00 to 14:00. The nearest free times are Monday 14 December at 9 AM")
     r2 = rec.reply(c, "this is Ravi Kumar", NOW)                     # answers something else: offers repeated
     assert r2.startswith("The free times I have are Monday 14 December at 9 AM")
     r3 = rec.reply(c, "the second one", NOW)

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy \
-    HOST=0.0.0.0 PORT=8000 RECEPTIONIST_DB=/data/bookings.db BUSINESS_CONFIG=/app/config/clinic.json
+    HOST=0.0.0.0 PORT=8000 RECEPTIONIST_DB=/data/bookings.db AGENTS_DIR=/data/agents BUSINESS_CONFIG=/app/config/clinic.json
 RUN pip install --no-cache-dir uv==0.11.32
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md .python-version ./
