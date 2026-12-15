@@ -18,21 +18,31 @@ BASE = "https://receptionist.example.com"
 
 @pytest.fixture
 def client(biz, tmp_path):
-    app = create_app(biz, str(tmp_path / "b.db"), RuleNLU(biz), now=lambda: NOW, twilio_token=TOKEN, public_base_url=BASE)
+    app = create_app(biz, str(tmp_path / "b.db"), RuleNLU(biz), now=lambda: NOW, twilio_token=TOKEN, public_base_url=BASE,
+                     gemini_key="", agents_dir=tmp_path / "agents")
     return TestClient(app)
 
 
-def test_health_and_page(client):
-    assert client.get("/health").json() == {"status": "ok", "business": "Lakeside Physio", "nlu": "rules"}
-    page = client.get("/")
-    assert page.status_code == 200 and "Hold to talk" in page.text and "/static/app.js" in page.text
-    assert client.get("/static/app.js").status_code == 200
-    assert len(client.get("/api/demo-calls").json()) == 4
+def test_health_and_pages(client):
+    assert client.get("/health").json() == {"status": "ok", "business": "Lakeside Physio", "voice_ai": False, "model": None}
+    for path, marker in (("/", "Call the demo clinic"), ("/setup", "Create and call her"), ("/call", "/static/call.js")):
+        page = client.get(path)
+        assert page.status_code == 200 and marker in page.text, path
+    for f in ("app.css", "common.js", "home.js", "setup.js", "call.js", "live.js", "mic-worklet.js"):
+        assert client.get("/static/" + f).status_code == 200, f
+    assert client.get("/static/voice.js").status_code == 404   # the old browser speech pipeline is gone
+    assert client.get("/static/app.css").headers["cache-control"] == "no-cache"   # never an old stylesheet with a new page
+    assert client.get("/").headers["cache-control"] == "no-cache"
+
+
+def test_page_is_not_cross_origin_isolated(client):
+    # removed while the speech recogniser heard nothing in real use: the page stays like the version that worked
+    assert "cross-origin-embedder-policy" not in client.get("/").headers
 
 
 def test_call_over_http(client):
     start = client.post("/api/calls").json()
-    assert start["reply"].startswith("Thank you for calling Lakeside Physio")
+    assert start["reply"].startswith("Hi, thanks for calling Lakeside Physio")
     cid = start["id"]
     for line in ["book a follow up next monday at 10", "My name is Ana Lima"]:
         client.post(f"/api/calls/{cid}/say", json={"text": line})
@@ -82,7 +92,7 @@ def test_twilio_call_flow(client):
     p1 = {"CallSid": "CA1", "From": "+15550100"}
     r = client.post("/twilio/voice", data=p1, headers={"X-Twilio-Signature": signed(BASE + "/twilio/voice", p1)})
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/xml")
-    assert "Thank you for calling Lakeside Physio" in ET.fromstring(r.text).find("Gather/Say").text
+    assert "Hi, thanks for calling Lakeside Physio" in ET.fromstring(r.text).find("Gather/Say").text
     p2 = {"CallSid": "CA1", "SpeechResult": "can I talk to a real person"}
     r = client.post("/twilio/gather", data=p2, headers={"X-Twilio-Signature": signed(BASE + "/twilio/gather", p2)})
     root = ET.fromstring(r.text)
@@ -93,7 +103,8 @@ def test_twilio_rejects_unsigned_and_fails_closed(client, biz, tmp_path):
     p = {"CallSid": "CA1"}
     assert client.post("/twilio/voice", data=p).status_code == 403
     assert client.post("/twilio/voice", data=p, headers={"X-Twilio-Signature": signed(BASE + "/twilio/other", p)}).status_code == 403
-    off = TestClient(create_app(biz, str(tmp_path / "c.db"), RuleNLU(biz), now=lambda: NOW, twilio_token="", public_base_url=BASE))
+    off = TestClient(create_app(biz, str(tmp_path / "c.db"), RuleNLU(biz), now=lambda: NOW, twilio_token="", public_base_url=BASE,
+                                gemini_key="", agents_dir=tmp_path / "agents2"))
     assert off.post("/twilio/voice", data=p).status_code == 503
 
 

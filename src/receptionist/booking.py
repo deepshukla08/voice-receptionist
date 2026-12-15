@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 import sqlite3
 import string
+import threading
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -64,6 +65,9 @@ def _row(r: sqlite3.Row) -> Appointment:
 class Calendar:
     def __init__(self, con: sqlite3.Connection, biz: Business) -> None:
         self.con, self.biz = con, biz
+        # one connection is shared by the server's worker threads: changes take turns, so two callers booking at
+        # once cannot interleave their transactions (and a rollback can never undo someone else's booking)
+        self.lock = threading.RLock()
 
     # ---------------------------------------------------------------- rules
     def check(self, svc: Service, start: datetime, now: datetime, ignore_ref: str | None = None) -> None:
@@ -80,15 +84,19 @@ class Calendar:
         opens = start.replace(hour=span[0].hour, minute=span[0].minute, second=0, microsecond=0)
         closes = start.replace(hour=span[1].hour, minute=span[1].minute, second=0, microsecond=0)
         if start < opens or end > closes:
-            raise BookingError(f"On {start:%A}s we see patients from {span[0]:%H:%M} to {span[1]:%H:%M}.")
+            raise BookingError(f"On {start:%A}s we are open from {span[0]:%H:%M} to {span[1]:%H:%M}.")
         if (start.minute % self.biz.slot_minutes) or start.second or start.microsecond:
             raise BookingError(f"Appointments start every {self.biz.slot_minutes} minutes.")
         if self._overlaps(start, end, ignore_ref):
             raise BookingError("That time is already taken.")
 
     def _overlaps(self, start: datetime, end: datetime, ignore_ref: str | None) -> bool:
-        return self.con.execute("SELECT 1 FROM appointments WHERE status='booked' AND start < ? AND end > ? AND ref IS NOT ?",
-                                (end.isoformat(), start.isoformat(), ignore_ref)).fetchone() is not None
+        # times are stored with their UTC offset, which changes on clock-change days: narrow down by text with a
+        # day of margin, then compare real datetimes
+        lo, hi = (start - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()
+        rows = self.con.execute("SELECT * FROM appointments WHERE status='booked' AND start < ? AND end > ? AND ref IS NOT ?",
+                                (hi, lo, ignore_ref)).fetchall()
+        return any(a.start < end and a.end > start for a in map(_row, rows))
 
     def free_slots(self, svc: Service, day: date, now: datetime, limit: int = 3, after: datetime | None = None) -> list[datetime]:
         """The first `limit` bookable start times on `day` (optionally at or after `after`)."""
@@ -119,6 +127,10 @@ class Calendar:
 
     # ---------------------------------------------------------------- changes (each in one write transaction)
     def book(self, name: str, svc: Service, start: datetime, now: datetime, phone: str = "") -> Appointment:
+        with self.lock:
+            return self._book(name, svc, start, now, phone)
+
+    def _book(self, name: str, svc: Service, start: datetime, now: datetime, phone: str) -> Appointment:
         name = " ".join(name.split())[:80]
         if not name:
             raise BookingError("I need a name for the booking.")
@@ -143,11 +155,24 @@ class Calendar:
         return _row(r) if r else None
 
     def upcoming_for(self, name: str, now: datetime) -> list[Appointment]:
-        rows = self.con.execute("SELECT * FROM appointments WHERE status='booked' AND lower(name)=? AND start > ? ORDER BY start",
-                                (" ".join(name.split()).lower(), now.isoformat())).fetchall()
-        return [_row(r) for r in rows]
+        rows = self.con.execute("SELECT * FROM appointments WHERE status='booked' AND lower(name)=?",
+                                (" ".join(name.split()).lower(),)).fetchall()
+        return sorted((a for a in map(_row, rows) if a.start > now), key=lambda a: a.start)  # compared as datetimes, not text
+
+    def purge_created_before(self, cutoff: datetime) -> int:
+        """Delete appointments made before `cutoff` (the public demo forgets its bookings after a day)."""
+        with self.lock:
+            rows = self.con.execute("SELECT ref, created_at FROM appointments").fetchall()
+            old = [r["ref"] for r in rows if datetime.fromisoformat(r["created_at"]) < cutoff]
+            for ref in old:
+                self.con.execute("DELETE FROM appointments WHERE ref=?", (ref,))
+            return len(old)
 
     def reschedule(self, ref: str, start: datetime, now: datetime) -> Appointment:
+        with self.lock:
+            return self._reschedule(ref, start, now)
+
+    def _reschedule(self, ref: str, start: datetime, now: datetime) -> Appointment:
         self.con.execute("BEGIN IMMEDIATE")
         try:
             cur = self.get(ref)
@@ -168,10 +193,11 @@ class Calendar:
         return appt
 
     def cancel(self, ref: str, now: datetime) -> Appointment:
-        cur = self.get(ref)
-        if cur is None or cur.status != "booked" or cur.start <= now:
-            raise BookingError("I could not find an upcoming booking with that reference.")
-        self.con.execute("UPDATE appointments SET status='cancelled' WHERE ref=? AND status='booked'", (cur.ref,))
+        with self.lock:
+            cur = self.get(ref)
+            if cur is None or cur.status != "booked" or cur.start <= now:
+                raise BookingError("I could not find an upcoming booking with that reference.")
+            self.con.execute("UPDATE appointments SET status='cancelled' WHERE ref=? AND status='booked'", (cur.ref,))
         appt = self.get(ref)
         assert appt is not None
         return appt

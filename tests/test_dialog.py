@@ -36,7 +36,7 @@ def test_everything_in_one_sentence(rec):
 
 def test_unavailable_time_offers_alternatives_and_picks_by_ordinal(rec, cal):
     c, r = talk(rec, ["book a first assessment tomorrow at 3pm"])
-    assert r[0].startswith("On Saturdays we see patients from 10:00 to 14:00. The nearest free times are Monday 14 December at 9 AM")
+    assert r[0].startswith("On Saturdays we are open from 10:00 to 14:00. The nearest free times are Monday 14 December at 9 AM")
     r2 = rec.reply(c, "this is Ravi Kumar", NOW)                     # answers something else: offers repeated
     assert r2.startswith("The free times I have are Monday 14 December at 9 AM")
     r3 = rec.reply(c, "the second one", NOW)
@@ -88,7 +88,36 @@ def test_faq_in_the_middle_of_a_booking_keeps_the_question(rec):
 
 def test_unknown_request(rec):
     _, r = talk(rec, ["do you sell gift vouchers"])
-    assert r[0].startswith("I can book, move or cancel an appointment")
+    assert r[0].startswith("Sorry, I didn't quite get that. I can book, move or cancel an appointment")
+    _, r = talk(rec, ["do you sell gift vouchers", "gift vouchers"])
+    assert r[1].startswith("Sorry, I'm still not sure what you need")
+
+
+@pytest.mark.parametrize("said,starts", [
+    ("hello", "Hi there!"), ("Hello, hey, what's up?", "Hi there!"), ("hi there", "Hi there!"),
+    ("good morning", "Hi there!"), ("hi, how are you?", "I'm doing well"), ("can you hear me?", "Yes, I can hear you"),
+    ("hello? are you there?", "Yes, I can hear you"), ("hello I'm good how are you", "I'm doing well"),
+    ("are you a robot", "I'm the AI receptionist for Lakeside Physio"),
+    ("thank you", "You're welcome"), ("hey, are you receptionist at Lakeside?", "I'm the AI receptionist"),
+    ("is this Lakeside Physio?", "I'm the AI receptionist"), ("are you the receptionist", "I'm the AI receptionist"),
+])
+def test_small_talk_gets_a_human_answer(rec, said, starts):
+    c, r = talk(rec, [said])
+    assert r[0].startswith(starts), r[0]
+    assert c.intent is None and c.stage == "open"
+
+
+def test_small_talk_with_a_request_is_a_request(rec):
+    _, r = talk(rec, ["hi, I'd like to book a sports massage"])
+    assert r[0] == "Which day would suit you?"
+    _, r = talk(rec, ["hello, how much is a session?"])
+    assert r[0].startswith("A first assessment is 1,500 rupees")
+
+
+def test_small_talk_mid_booking_keeps_the_question_and_is_not_a_name(rec):
+    c, r = talk(rec, ["book a massage", "next monday", "at 10", "hello?"])
+    assert r[3] == "Yes, I can hear you. Can I have your name for the booking?", r[3]
+    assert c.name is None
 
 
 def test_handoff_any_time_and_call_end(rec):
@@ -113,3 +142,73 @@ def test_transcript_is_kept(rec):
 def test_demo_scripts_finish(rec, script):
     c, _ = talk(rec, script["lines"])
     assert c.stage in ("done", "handoff"), c.transcript
+
+
+def test_is_this_with_a_question_is_not_small_talk(rec):
+    _, r = talk(rec, ["is this open on Sunday?"])
+    assert not r[0].startswith("I'm the AI receptionist"), r[0]
+
+
+@pytest.mark.parametrize("said", ["hello, at 3", "thanks, for 2", "is this the 3:30?", "hi, at half past four",
+                                  "is this open on Sunday?", "hi is this the massage"])
+def test_small_talk_never_swallows_a_request(said):
+    from receptionist.dialog import small_talk
+    assert small_talk(said, "Lakeside Physio") is None, said
+
+
+def test_service_words_in_the_business_name_are_not_ignored():
+    from receptionist.dialog import small_talk
+    assert small_talk("hi, massage please", "Massage Studio", frozenset({"massage"})) is None
+    assert small_talk("is this Massage Studio?", "Massage Studio", frozenset({"massage"})) == "who"
+
+
+def test_real_call_from_the_owner(rec):
+    """The transcript of a real test call (speech recognition output as it came)."""
+    c, r = talk(rec, ["hello I'm good how are you", "I would like to book an appointment", "my first assessment",
+                      "my friend", "Monday next weekend next week I mean", "930 box"])
+    assert r[0].startswith("I'm doing well")
+    assert r[3].startswith("Sorry, I didn't catch that. Which day would you like")
+    assert r[4].startswith("What time on Monday?")
+    assert r[5].startswith("Can I have your name"), r[5]
+    assert c.at is not None and (c.at.hour, c.at.minute) == (9, 30)
+
+
+def test_second_real_call_from_the_owner(rec):
+    """Second real call: a bare introduction, Hindi-English mix, and speech-to-text hearing "sports match"."""
+    c, r = talk(rec, ["hello", "I am Deep", "ab main would like to book an appointment please",
+                      "I would like to book a sports match please"])
+    assert r[0].startswith("Hi there")
+    assert r[1] == "Nice to meet you, Deep. How can I help you today?"
+    assert r[2].startswith("Which appointment would you like")
+    assert c.service == "massage" and r[3].startswith("Which day"), r[3]
+    assert c.name == "Deep"
+
+
+@pytest.mark.parametrize("said,service", [
+    ("sports match", "massage"), ("a massag please", "massage"), ("the assesment", "assessment"),
+    ("follow up please", "followup"), ("consultation", "assessment"), ("sports", "massage"),
+])
+def test_garbled_service_names_are_understood_when_asked(rec, said, service):
+    c, r = talk(rec, ["I'd like to book an appointment", said])
+    assert c.service == service, r
+
+
+@pytest.mark.parametrize("said", ["first thing Monday please", "I want an appointment", "sometime later"])
+def test_common_words_do_not_pick_a_service(rec, said):
+    c, _ = talk(rec, ["I'd like to book an appointment", said])
+    assert c.service is None
+
+
+@pytest.mark.parametrize("said,name", [
+    ("I am Deep", "Deep"), ("this is Deep from Pune", "Deep"), ("hi, my name is Deep Shukla", "Deep Shukla"),
+    ("I'm Deep and I want to book", "Deep"),
+])
+def test_introductions(rec, said, name):
+    c, _ = talk(rec, [said])
+    assert c.name == name
+
+
+@pytest.mark.parametrize("said", ["I'm good", "I'm fine thanks", "not bad", "I am okay", "I'm doing well"])
+def test_how_are_you_answers_are_not_names(rec, said):
+    c, r = talk(rec, [said])
+    assert c.name is None and r[0].startswith("Glad to hear it"), r

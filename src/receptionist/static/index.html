@@ -3,36 +3,60 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI receptionist demo</title>
+<title>AI voice receptionist</title>
+<meta name="description" content="An AI receptionist that answers the phone, books appointments and answers questions from your own documents.">
+<script>try{const t=localStorage.getItem('vr-theme');if(t)document.documentElement.dataset.theme=t}catch(_){}</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23191919%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%227%22 fill=%22%23fff%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/app.css">
-<script src="/static/app.js" defer></script>
+<script type="module" src="/static/home.js"></script>
 </head>
 <body>
-<main>
-  <header>
-    <h1>AI receptionist</h1>
-    <p class="sub" id="biz">Answers questions, books, moves and cancels appointments, and hands over to a person.</p>
-  </header>
-  <section class="phone" aria-label="Call">
-    <div class="bar">
-      <button id="start" class="primary" type="button">Start a call</button>
-      <button id="mic" type="button" disabled aria-pressed="false">🎙 Hold to talk</button>
-      <label class="tts"><input id="speak" type="checkbox" checked> Read replies aloud</label>
-    </div>
-    <ol id="log" class="log" aria-live="polite"></ol>
-    <form id="say" class="say" autocomplete="off">
-      <input id="text" name="text" placeholder="Type what the caller says…" aria-label="Caller says" disabled>
-      <button type="submit" disabled>Send</button>
-    </form>
-    <p id="status" class="status" role="status"></p>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-phone" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 4h3.5l1.7 4.3-2.2 1.4a11 11 0 0 0 6.3 6.3l1.4-2.2L20 15.5V19a1.5 1.5 0 0 1-1.6 1.5A16 16 0 0 1 3.5 5.6 1.5 1.5 0 0 1 5 4z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="brand"><span class="logo" aria-hidden="true">AI</span><div><b>AI voice receptionist</b><span>Answers calls, books appointments</span></div></div>
+  <div class="top-r">
+    <button id="theme" class="icon-btn" type="button" aria-label="Switch light or dark"><svg class="i"><use href="#i-moon"/></svg></button>
+  </div>
+</header>
+
+<main class="home">
+  <section class="hero">
+    <p class="eyebrow">Live demo · talk to it in your browser</p>
+    <h1>A receptionist that picks up every call</h1>
+    <p class="lead">It talks like a person, lets you interrupt, books real appointments into a calendar and answers
+      questions from the business’s own documents. Try the demo clinic, or set one up for your business in about three minutes.</p>
   </section>
-  <section class="demo" aria-labelledby="demo-h">
-    <h2 id="demo-h">Demo mode</h2>
-    <p class="sub">Plays a scripted caller through the real dialog engine (the keyless rule-based parser; no model is called).</p>
-    <div id="scripts" class="scripts"></div>
+
+  <section class="choices">
+    <a class="card choice primary-choice" href="/call?agent=lakeside">
+      <span class="choice-ic"><svg class="i"><use href="#i-phone"/></svg></span>
+      <span class="choice-t"><b>Call the demo clinic</b><span>Lakeside Physio, a made-up physiotherapy clinic. Book a session, ask about prices, interrupt her.</span></span>
+      <span class="choice-go">Start <svg class="i"><use href="#i-arrow"/></svg></span>
+    </a>
+    <a class="card choice" href="/setup">
+      <span class="choice-ic soft"><svg class="i"><use href="#i-plus"/></svg></span>
+      <span class="choice-t"><b>Build your own</b><span>Your opening hours, services and prices, plus your FAQ or price list as a file. Then call it.</span></span>
+      <span class="choice-go">Set up <svg class="i"><use href="#i-arrow"/></svg></span>
+    </a>
   </section>
-  <p class="foot">Speech uses your browser's built-in Web Speech API: nothing is recorded by this page. Mic input works in
-    Chrome and Edge; typing works everywhere.</p>
+
+  <section id="mine-wrap" class="mine" hidden>
+    <h2>Your receptionists</h2>
+    <ul id="mine" class="mine-list"></ul>
+  </section>
+
+  <section class="how">
+    <div><b>1 · Listens all the time</b><p>Google Gemini Live hears the caller as they speak. When they talk over her, she stops mid-sentence, like a person would.</p></div>
+    <div><b>2 · Only says what it knows</b><p>Answers come from the business’s hours, services and documents. If it isn’t there, she says so and offers to pass it on.</p></div>
+    <div><b>3 · Bookings checked in code</b><p>The AI asks the calendar for free times and to book. Opening hours, overlaps and the slot grid are rules in code, not guesses.</p></div>
+  </section>
 </main>
 </body>
 </html>

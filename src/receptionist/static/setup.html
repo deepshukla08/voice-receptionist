@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Build your receptionist · AI voice receptionist</title>
+<script>try{const t=localStorage.getItem('vr-theme');if(t)document.documentElement.dataset.theme=t}catch(_){}</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23191919%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%227%22 fill=%22%23fff%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/setup.js"></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></g></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 4h3.5l1.7 4.3-2.2 1.4a11 11 0 0 0 6.3 6.3l1.4-2.2L20 15.5V19a1.5 1.5 0 0 1-1.6 1.5A16 16 0 0 1 3.5 5.6 1.5 1.5 0 0 1 5 4z"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="brand">
+    <a class="icon-btn" href="/" aria-label="Back to home"><svg class="i"><use href="#i-back"/></svg></a>
+    <div><b>Build your receptionist</b><span>About three minutes</span></div>
+  </div>
+  <div class="top-r">
+    <button id="example" class="btn" type="button"><span class="long">Fill with an example</span><span class="short">Example</span></button>
+    <button id="theme" class="icon-btn" type="button" aria-label="Switch light or dark"><svg class="i"><use href="#i-moon"/></svg></button>
+  </div>
+</header>
+
+<main class="setup">
+  <form id="form" novalidate>
+    <section class="card sec">
+      <div class="sec-h"><span class="num">1</span><div><h2>Your business</h2><p>What callers will hear her say.</p></div></div>
+      <div class="grid2">
+        <label class="field"><span>Business name</span><input id="name" required maxlength="80" placeholder="e.g. Glow Hair Studio"></label>
+        <label class="field"><span>What you do <small>one line</small></span><input id="about" maxlength="300" placeholder="e.g. a hair and beauty salon in Bandra"></label>
+        <label class="field"><span>Time zone</span><select id="tz"></select></label>
+        <label class="field"><span>Her voice</span><select id="voice">
+          <option value="Kore">Kore · warm, clear</option><option value="Aoede">Aoede · bright, friendly</option>
+          <option value="Zephyr">Zephyr · light, upbeat</option><option value="Charon">Charon · calm, deeper</option>
+          <option value="Puck">Puck · lively</option><option value="Fenrir">Fenrir · firm, deeper</option></select></label>
+      </div>
+    </section>
+
+    <section class="card sec">
+      <div class="sec-h"><span class="num">2</span><div><h2>Opening hours</h2><p>She only offers times inside these hours.</p></div>
+        <div class="sec-act"><button class="btn sm" type="button" data-preset="weekdays">Mon–Fri 9–6</button><button class="btn sm" type="button" data-preset="six">Mon–Sat 10–7</button></div></div>
+      <div id="hours" class="hours"></div>
+    </section>
+
+    <section class="card sec">
+      <div class="sec-h"><span class="num">3</span><div><h2>Services</h2><p>What callers can book, how long each takes, and the price she may quote.</p></div></div>
+      <label class="switch"><input type="checkbox" id="can-book" checked><span>Let her book, move and cancel appointments</span></label>
+      <div id="services" class="services"></div>
+      <button id="add-svc" class="btn sm" type="button"><svg class="i"><use href="#i-plus"/></svg>Add a service</button>
+    </section>
+
+    <section class="card sec">
+      <div class="sec-h"><span class="num">4</span><div><h2>Knowledge base</h2><p>Your FAQ, price list, policies, team, directions. She answers only from this and the details above.</p></div></div>
+      <label class="field"><span>Paste text</span><textarea id="knowledge" rows="7" maxlength="60000" placeholder="Q: Do you have parking? A: Yes, free parking behind the building.&#10;Cancellation: 24 hours' notice, or 50% is charged.&#10;…"></textarea></label>
+      <div id="drop" class="drop" tabindex="0" role="button" aria-label="Upload files">
+        <svg class="i"><use href="#i-file"/></svg>
+        <div><b>Drop files here, or click to choose</b><span>PDF, TXT, Markdown or CSV · up to 5 files · 5 MB each</span></div>
+        <input id="files" type="file" multiple accept=".pdf,.txt,.md,.csv" hidden>
+      </div>
+      <ul id="file-list" class="file-list"></ul>
+      <p class="meter"><span id="kb-count">0</span> of 60,000 characters used (about 20 pages).</p>
+    </section>
+
+    <section class="card sec">
+      <div class="sec-h"><span class="num">5</span><div><h2>How she should behave</h2><p>Optional. Anything she must always or never do.</p></div></div>
+      <label class="field"><span>Your rules</span><textarea id="rules" rows="3" maxlength="2000" placeholder="e.g. Never promise a specific stylist. Always mention the 10% student discount when asked about prices."></textarea></label>
+      <label class="field"><span>When a caller wants a person</span><input id="handoff" maxlength="200" placeholder="e.g. The salon manager, Priya, on weekdays 10 to 6."></label>
+    </section>
+
+    <div class="submit-bar">
+      <p class="privacy">This demo runs on Gemini’s free tier, so Google may use conversations to improve its products. Don’t upload private or customer data.</p>
+      <p id="err" class="err" role="alert" hidden></p>
+      <button id="create" class="btn primary big" type="submit"><svg class="i"><use href="#i-phone"/></svg>Create and call her</button>
+    </div>
+  </form>
+</main>
+</body>
+</html>
