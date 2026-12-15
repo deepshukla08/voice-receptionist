@@ -4,18 +4,109 @@
   "slot_minutes": 15,
   "book_days_ahead": 60,
   "hours": {
-    "mon": ["09:00", "18:00"], "tue": ["09:00", "18:00"], "wed": ["09:00", "18:00"],
-    "thu": ["09:00", "18:00"], "fri": ["09:00", "17:00"], "sat": ["10:00", "14:00"], "sun": null
+    "mon": [
+      "09:00",
+      "18:00"
+    ],
+    "tue": [
+      "09:00",
+      "18:00"
+    ],
+    "wed": [
+      "09:00",
+      "18:00"
+    ],
+    "thu": [
+      "09:00",
+      "18:00"
+    ],
+    "fri": [
+      "09:00",
+      "17:00"
+    ],
+    "sat": [
+      "10:00",
+      "14:00"
+    ],
+    "sun": null
   },
   "services": [
-    {"id": "assessment", "name": "first assessment", "minutes": 60, "aliases": ["assessment", "first visit", "new patient", "consultation"]},
-    {"id": "followup", "name": "follow-up session", "minutes": 30, "aliases": ["follow up", "follow-up", "followup", "session", "treatment"]},
-    {"id": "massage", "name": "sports massage", "minutes": 45, "aliases": ["massage", "sports massage"]}
+    {
+      "id": "assessment",
+      "name": "first assessment",
+      "minutes": 60,
+      "aliases": [
+        "assessment",
+        "first visit",
+        "new patient",
+        "consultation"
+      ],
+      "price": "1,500 rupees"
+    },
+    {
+      "id": "followup",
+      "name": "follow-up session",
+      "minutes": 30,
+      "aliases": [
+        "follow up",
+        "follow-up",
+        "followup",
+        "session",
+        "treatment"
+      ],
+      "price": "900 rupees"
+    },
+    {
+      "id": "massage",
+      "name": "sports massage",
+      "minutes": 45,
+      "aliases": [
+        "massage",
+        "sports massage"
+      ],
+      "price": "1,200 rupees"
+    }
   ],
   "faqs": [
-    {"keywords": ["price", "cost", "fee", "how much", "charge"], "answer": "A first assessment is 1,500 rupees and a follow-up session is 900 rupees."},
-    {"keywords": ["where", "address", "location", "parking", "find you"], "answer": "We are at 12 Lake Road, next to the post office. There is free parking behind the building."},
-    {"keywords": ["insurance", "claim"], "answer": "We give you an itemised receipt that most insurers accept for claims."},
-    {"keywords": ["open", "hours", "timing", "close"], "answer": "We are open Monday to Thursday 9 to 6, Friday 9 to 5 and Saturday 10 to 2. We are closed on Sundays."}
-  ]
+    {
+      "keywords": [
+        "price",
+        "cost",
+        "fee",
+        "how much",
+        "charge"
+      ],
+      "answer": "A first assessment is 1,500 rupees and a follow-up session is 900 rupees."
+    },
+    {
+      "keywords": [
+        "where",
+        "address",
+        "location",
+        "parking",
+        "find you"
+      ],
+      "answer": "We are at 12 Lake Road, next to the post office. There is free parking behind the building."
+    },
+    {
+      "keywords": [
+        "insurance",
+        "claim"
+      ],
+      "answer": "We give you an itemised receipt that most insurers accept for claims."
+    },
+    {
+      "keywords": [
+        "open",
+        "hours",
+        "timing",
+        "close"
+      ],
+      "answer": "We are open Monday to Thursday 9 to 6, Friday 9 to 5 and Saturday 10 to 2. We are closed on Sundays."
+    }
+  ],
+  "about": "a physiotherapy clinic",
+  "handoff": "The front desk team, Monday to Saturday during opening hours.",
+  "voice": "Kore",
+  "knowledge_file": "lakeside-knowledge.md"
 }

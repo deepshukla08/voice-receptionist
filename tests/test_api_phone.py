@@ -18,18 +18,19 @@ BASE = "https://receptionist.example.com"
 
 @pytest.fixture
 def client(biz, tmp_path):
-    app = create_app(biz, str(tmp_path / "b.db"), RuleNLU(biz), now=lambda: NOW, twilio_token=TOKEN, public_base_url=BASE)
+    app = create_app(biz, str(tmp_path / "b.db"), RuleNLU(biz), now=lambda: NOW, twilio_token=TOKEN, public_base_url=BASE,
+                     gemini_key="", agents_dir=tmp_path / "agents")
     return TestClient(app)
 
 
-def test_health_and_page(client):
-    assert client.get("/health").json() == {"status": "ok", "business": "Lakeside Physio", "nlu": "rules"}
-    page = client.get("/")
-    assert page.status_code == 200 and "Start call" in page.text and "/static/app.js" in page.text
-    assert "Hold to talk" not in page.text  # hands-free: no push-to-talk button
-    for f in ("app.js", "voice.js", "voice-core.js", "tts-worker.js", "app.css"):
+def test_health_and_pages(client):
+    assert client.get("/health").json() == {"status": "ok", "business": "Lakeside Physio", "voice_ai": False, "model": None}
+    for path, marker in (("/", "Call the demo clinic"), ("/setup", "Create and call her"), ("/call", "/static/call.js")):
+        page = client.get(path)
+        assert page.status_code == 200 and marker in page.text, path
+    for f in ("app.css", "common.js", "home.js", "setup.js", "call.js", "live.js", "mic-worklet.js"):
         assert client.get("/static/" + f).status_code == 200, f
-    assert len(client.get("/api/demo-calls").json()) == 4
+    assert client.get("/static/voice.js").status_code == 404   # the old browser speech pipeline is gone
 
 
 def test_page_is_not_cross_origin_isolated(client):
@@ -100,7 +101,8 @@ def test_twilio_rejects_unsigned_and_fails_closed(client, biz, tmp_path):
     p = {"CallSid": "CA1"}
     assert client.post("/twilio/voice", data=p).status_code == 403
     assert client.post("/twilio/voice", data=p, headers={"X-Twilio-Signature": signed(BASE + "/twilio/other", p)}).status_code == 403
-    off = TestClient(create_app(biz, str(tmp_path / "c.db"), RuleNLU(biz), now=lambda: NOW, twilio_token="", public_base_url=BASE))
+    off = TestClient(create_app(biz, str(tmp_path / "c.db"), RuleNLU(biz), now=lambda: NOW, twilio_token="", public_base_url=BASE,
+                                gemini_key="", agents_dir=tmp_path / "agents2"))
     assert off.post("/twilio/voice", data=p).status_code == 503
 
 

@@ -3,94 +3,59 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI receptionist · Lakeside Physio</title>
+<title>AI voice receptionist</title>
+<meta name="description" content="An AI receptionist that answers the phone, books appointments and answers questions from your own documents.">
 <script>try{const t=localStorage.getItem('vr-theme');if(t)document.documentElement.dataset.theme=t}catch(_){}</script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23191919%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%227%22 fill=%22%23fff%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/app.css">
-<script type="module" src="/static/app.js"></script>
+<script type="module" src="/static/home.js"></script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-phone" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 4h3.5l1.7 4.3-2.2 1.4a11 11 0 0 0 6.3 6.3l1.4-2.2L20 15.5V19a1.5 1.5 0 0 1-1.6 1.5A16 16 0 0 1 3.5 5.6 1.5 1.5 0 0 1 5 4z"/></symbol>
-  <symbol id="i-end" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3.2 13.6c4.9-4.4 12.7-4.4 17.6 0l-1.9 2.6-3.6-1.3v-2.6a10 10 0 0 0-6.6 0v2.6l-3.6 1.3z"/></symbol>
-  <symbol id="i-mic" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></g></symbol>
-  <symbol id="i-mic-off" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M15 9.5V6a3 3 0 0 0-5.6-1.5M9 9v2a3 3 0 0 0 4.6 2.5M5.5 11a6.5 6.5 0 0 0 10.4 5.2M18.5 11c0 .8-.1 1.5-.4 2.2M12 17.5V21M4 4l16 16"/></g></symbol>
-  <symbol id="i-keys" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></g></symbol>
-  <symbol id="i-headphones" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3.5" y="14" width="4.5" height="6.5" rx="1.5"/><rect x="16" y="14" width="4.5" height="6.5" rx="1.5"/></g></symbol>
-  <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M8 5.5v13a1 1 0 0 0 1.5.9l10-6.5a1 1 0 0 0 0-1.7l-10-6.6A1 1 0 0 0 8 5.5z"/></symbol>
-  <symbol id="i-send" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
-  <symbol id="i-check" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></symbol>
 </svg>
 
 <header class="top">
-  <div class="brand"><span class="logo" aria-hidden="true">LP</span><div><b id="biz">Lakeside Physio</b><span>AI receptionist</span></div></div>
+  <div class="brand"><span class="logo" aria-hidden="true">AI</span><div><b>AI voice receptionist</b><span>Answers calls, books appointments</span></div></div>
   <div class="top-r">
-    <span id="engine" class="chip" title="Which voice the receptionist uses"><span class="dot"></span><span class="txt">Voice</span></span>
     <button id="theme" class="icon-btn" type="button" aria-label="Switch light or dark"><svg class="i"><use href="#i-moon"/></svg></button>
   </div>
 </header>
 
-<main class="layout">
-  <section class="stage" aria-label="Call">
-    <div class="card call" id="call" data-state="idle">
-      <div class="call-head">
-        <span class="live"><span class="rec"></span><span id="state-label">Ready</span></span>
-        <span class="right"><span id="micstat" class="micstat"></span><span id="timer" class="timer">0:00</span></span>
-      </div>
-
-      <div class="orb-wrap">
-        <div class="orb" id="orb" title="Tap to interrupt her"><span></span><span></span><span></span></div>
-      </div>
-
-      <h1 id="headline">Call the front desk</h1>
-      <p id="sub" class="sub">Talk the way you would on the phone. No button to hold: speak when it is your turn, pause, and she answers.</p>
-      <p id="caption" class="caption" aria-live="polite"></p>
-
-      <div class="actions idle-only">
-        <button id="start" class="btn primary big" type="button"><svg class="i"><use href="#i-phone"/></svg>Start call</button>
-      </div>
-
-      <div class="controls live-only">
-        <button id="mute" class="round" type="button" aria-pressed="false" aria-label="Mute microphone">
-          <svg class="i on"><use href="#i-mic"/></svg><svg class="i off"><use href="#i-mic-off"/></svg></button>
-        <button id="hang" class="round danger" type="button" aria-label="End call"><svg class="i"><use href="#i-end"/></svg></button>
-        <button id="kbd" class="round" type="button" aria-pressed="false" aria-label="Type instead"><svg class="i"><use href="#i-keys"/></svg></button>
-        <button id="headphones" class="round" type="button" aria-pressed="false" aria-label="I am using headphones"><svg class="i"><use href="#i-headphones"/></svg></button>
-      </div>
-
-      <form id="say" class="say" autocomplete="off" hidden>
-        <input id="text" name="text" placeholder="Type what you would say…" aria-label="Type what you would say" maxlength="300">
-        <button class="icon-btn solid" type="submit" aria-label="Send"><svg class="i"><use href="#i-send"/></svg></button>
-      </form>
-
-      <div id="summary" class="summary" hidden>
-        <button id="again" class="btn" type="button"><svg class="i"><use href="#i-phone"/></svg>Call again</button>
-      </div>
-    </div>
-
-    <div class="card samples">
-      <div class="card-h"><h2>Listen to a sample call</h2><span class="hint">A scripted caller talks to the real engine</span></div>
-      <div id="scripts" class="scripts"></div>
-    </div>
+<main class="home">
+  <section class="hero">
+    <p class="eyebrow">Live demo · talk to it in your browser</p>
+    <h1>A receptionist that picks up every call</h1>
+    <p class="lead">It talks like a person, lets you interrupt, books real appointments into a calendar and answers
+      questions from the business’s own documents. Try the demo clinic, or set one up for your business in about three minutes.</p>
   </section>
 
-  <section class="side">
-    <div class="card transcript">
-      <div class="card-h"><h2>Transcript</h2><span id="turns" class="hint">No call yet</span></div>
-      <ol id="log" class="log" aria-live="polite"></ol>
-      <div id="empty" class="empty">
-        <p>The conversation appears here as it happens.</p>
-        <ul class="can">
-          <li><b>Answers questions</b><span>prices, location, parking, insurance, opening hours</span></li>
-          <li><b>Books, moves and cancels</b><span>checks the real diary, offers free slots, confirms with a reference</span></li>
-          <li><b>Hands over to a person</b><span>when the caller asks or the request is outside its scope</span></li>
-        </ul>
-        <p class="try">Try: <q>Can I book a first assessment next Tuesday?</q></p>
-      </div>
-    </div>
-    <p class="foot">Best in Chrome or Edge with headphones. Speech recognition is done by your browser (Chrome uses Google's
-      speech service). The natural voice is the open Kokoro model running on this device; this page records nothing.</p>
+  <section class="choices">
+    <a class="card choice primary-choice" href="/call?agent=lakeside">
+      <span class="choice-ic"><svg class="i"><use href="#i-phone"/></svg></span>
+      <span class="choice-t"><b>Call the demo clinic</b><span>Lakeside Physio, a made-up physiotherapy clinic. Book a session, ask about prices, interrupt her.</span></span>
+      <span class="choice-go">Start <svg class="i"><use href="#i-arrow"/></svg></span>
+    </a>
+    <a class="card choice" href="/setup">
+      <span class="choice-ic soft"><svg class="i"><use href="#i-plus"/></svg></span>
+      <span class="choice-t"><b>Build your own</b><span>Your opening hours, services and prices, plus your FAQ or price list as a file. Then call it.</span></span>
+      <span class="choice-go">Set up <svg class="i"><use href="#i-arrow"/></svg></span>
+    </a>
+  </section>
+
+  <section id="mine-wrap" class="mine" hidden>
+    <h2>Your receptionists</h2>
+    <ul id="mine" class="mine-list"></ul>
+  </section>
+
+  <section class="how">
+    <div><b>1 · Listens all the time</b><p>Google Gemini Live hears the caller as they speak. When they talk over her, she stops mid-sentence, like a person would.</p></div>
+    <div><b>2 · Only says what it knows</b><p>Answers come from the business’s hours, services and documents. If it isn’t there, she says so and offers to pass it on.</p></div>
+    <div><b>3 · Bookings checked in code</b><p>The AI asks the calendar for free times and to book. Opening hours, overlaps and the slot grid are rules in code, not guesses.</p></div>
   </section>
 </main>
 </body>

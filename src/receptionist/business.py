@@ -18,6 +18,7 @@ class Service(BaseModel):
     name: str
     minutes: int = Field(ge=5, le=480)
     aliases: list[str] = []
+    price: str = Field(default="", max_length=60)      # as the business writes it: "1,500 rupees", "from $40"
 
 
 class Faq(BaseModel):
@@ -33,6 +34,13 @@ class Business(BaseModel):
     hours: dict[str, tuple[time, time] | None]
     services: list[Service] = Field(min_length=1)
     faqs: list[Faq] = []
+    # used by the AI voice agent (Gemini Live); the rule-based phone fallback ignores them
+    about: str = Field(default="", max_length=300)       # what the business does, in one line
+    knowledge: str = Field(default="", max_length=60_000)  # the owner's knowledge base, as plain text
+    rules: str = Field(default="", max_length=2_000)     # owner's own instructions ("never discuss refunds")
+    handoff: str = Field(default="", max_length=200)     # how a caller reaches a person
+    voice: str = Field(default="Kore", pattern=r"^[A-Za-z]{2,30}$")
+    can_book: bool = True                                 # book / move / cancel appointments; else questions only
 
     @field_validator("hours")
     @classmethod
@@ -93,4 +101,10 @@ def _has(text: str, phrase: str) -> bool:
 
 
 def load(path: str | Path) -> Business:
-    return Business.model_validate(json.loads(Path(path).read_text(encoding="utf-8")))
+    """A business config; "knowledge_file" (next to it) fills the knowledge base from a text/markdown file."""
+    path = Path(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    kb = data.pop("knowledge_file", None)
+    if kb:
+        data["knowledge"] = (path.parent / kb).read_text(encoding="utf-8")
+    return Business.model_validate(data)

@@ -1,0 +1,260 @@
+// One AI voice call over the Gemini Live API (WebSocket), straight from the browser.
+//
+// The server gives us a one-use token and the "setup" (instructions, tools, voice). We stream the mic as 16 kHz PCM;
+// Gemini streams 24 kHz PCM back. Gemini listens all the time and decides when the caller has finished or has started
+// talking over it ("interrupted"): then we drop everything still queued to play, mid-word, like a person stopping.
+// Tool calls are passed to the page, which runs them on our server and hands the result back.
+//
+// Events (EventTarget): state {state: connecting|listening|speaking|thinking|ended}, caller {turn, text, done},
+// agent {turn, text, done, cut}, tool {id, name, args}, level {mic, out}, log {msg}, end {reason, error}.
+// Transcripts come in pieces and in no guaranteed order, so each event carries its turn number: the page keeps one
+// bubble per turn and replaces its text. An agent turn lasts until the caller has said something (or interrupts).
+
+const b64 = {
+  enc(buf) {
+    const u = new Uint8Array(buf);
+    let s = '';
+    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return btoa(s);
+  },
+  dec(str) {
+    const s = atob(str);
+    const u = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+    return u.buffer;
+  },
+};
+
+export class LiveCall extends EventTarget {
+  constructor({ wsUrl, token, setup, greet }) {
+    super();
+    this.wsUrl = wsUrl; this.token = token; this.setup = setup; this.greet = greet;
+    this.state = 'connecting';
+    this.muted = false;
+    this.sources = new Set();
+    this.nextAt = 0;
+    this.callerText = ''; this.agentText = '';
+    this.callerTurn = 0; this.agentTurn = 0;
+    this.ended = false;
+    this.ready = false;
+    this.pendingTools = 0;
+  }
+
+  emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
+  log(msg) { this.emit('log', { msg }); }
+
+  setState(s) {
+    if (this.state === s || this.ended) return;
+    this.state = s;
+    this.emit('state', { state: s });
+  }
+
+  // ---------------------------------------------------------------- start
+  async start(stream) {
+    this.stream = stream;
+    const track = stream.getAudioTracks()[0];
+    const st = track && track.getSettings ? track.getSettings() : {};
+    this.log(`mic: echoCancellation=${st.echoCancellation} noiseSuppression=${st.noiseSuppression} rate=${st.sampleRate}`);
+
+    this.out = new AudioContext({ sampleRate: 24000 });
+    this.outGain = this.out.createGain();
+    this.outAn = this.out.createAnalyser(); this.outAn.fftSize = 512;
+    this.outGain.connect(this.outAn); this.outAn.connect(this.out.destination);
+
+    this.mic = new AudioContext();
+    await this.mic.audioWorklet.addModule('/static/mic-worklet.js');
+    this.micSrc = this.mic.createMediaStreamSource(stream);
+    this.micNode = new AudioWorkletNode(this.mic, 'mic-16k');
+    this.micPeak = 0;
+    this.micNode.port.onmessage = (e) => {
+      this.micPeak = e.data.peak;
+      if (!this.ready || this.muted || this.ended || !this.ws || this.ws.readyState !== 1) return;
+      this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64.enc(e.data.pcm), mimeType: 'audio/pcm;rate=16000' } } }));
+    };
+    this.micSrc.connect(this.micNode);
+    // the worklet must be pulled by the graph to run; a zero gain keeps the mic out of the speakers
+    this.sink = this.mic.createGain(); this.sink.gain.value = 0;
+    this.micNode.connect(this.sink); this.sink.connect(this.mic.destination);
+    await Promise.all([this.out.resume(), this.mic.resume()]);
+
+    this.levelTimer = setInterval(() => this.emit('level', { mic: this.muted ? 0 : this.micPeak, out: this.outLevel() }), 60);
+    this.connect();
+  }
+
+  connect() {
+    const ws = new WebSocket(`${this.wsUrl}?access_token=${encodeURIComponent(this.token)}`);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    const dec = new TextDecoder();
+    ws.onopen = () => { this.log('socket open'); ws.send(JSON.stringify({ setup: this.setup })); };
+    ws.onmessage = (e) => {
+      let msg;
+      try { msg = JSON.parse(typeof e.data === 'string' ? e.data : dec.decode(e.data)); } catch (_) { return; }
+      this.onMessage(msg);
+    };
+    ws.onerror = () => this.log('socket error');
+    ws.onclose = (e) => {
+      this.log(`socket closed ${e.code} ${e.reason || ''}`);
+      if (!this.ended) {
+        const err = e.code !== 1000 ? (e.reason || `connection closed (${e.code})`) : '';
+        this.finish(err ? 'error' : 'closed', err);
+      }
+    };
+  }
+
+  // ---------------------------------------------------------------- from Gemini
+  onMessage(m) {
+    if (m.setupComplete) {
+      this.ready = true;
+      this.log('setup complete');
+      this.setState('thinking');
+      this.ws.send(JSON.stringify({ clientContent: { turns: [{ role: 'user', parts: [{ text: this.greet }] }], turnComplete: true } }));
+      return;
+    }
+    if (m.toolCall) {
+      this.closeCaller();
+      this.setState('thinking');
+      for (const fc of m.toolCall.functionCalls || []) {
+        this.pendingTools++;
+        this.log(`tool ${fc.name} ${JSON.stringify(fc.args || {})}`);
+        this.emit('tool', { id: fc.id, name: fc.name, args: fc.args || {} });
+      }
+      return;
+    }
+    if (m.toolCallCancellation) { this.log('tool cancelled ' + JSON.stringify(m.toolCallCancellation.ids)); return; }
+    if (m.goAway) { this.log('goAway ' + m.goAway.timeLeft); return; }
+    const sc = m.serverContent;
+    if (!sc) return;
+    if (sc.inputTranscription && sc.inputTranscription.text) {
+      this.callerText += sc.inputTranscription.text;
+      this.emit('caller', { turn: this.callerTurn, text: this.callerText.trim(), done: false });
+      if (this.state !== 'speaking') this.setState('listening');
+    }
+    if (sc.interrupted) {
+      this.log('interrupted');
+      this.stopPlayback();
+      this.closeAgent(true);
+      this.agentText = ''; this.agentTurn++;
+      this.setState('listening');
+    }
+    if (sc.modelTurn && sc.modelTurn.parts) {
+      for (const p of sc.modelTurn.parts) {
+        if (p.inlineData && p.inlineData.data) {
+          if (this.state !== 'speaking') this.closeCaller();
+          this.play(p.inlineData.data);
+        }
+      }
+    }
+    if (sc.outputTranscription && sc.outputTranscription.text) {
+      if (this.state !== 'speaking') this.closeCaller();
+      this.agentText += sc.outputTranscription.text;
+      this.emit('agent', { turn: this.agentTurn, text: this.agentText.trim(), done: false });
+    }
+    if (sc.turnComplete) {
+      this.closeAgent(false);
+      this.afterPlayback(() => { if (this.state !== 'ended') this.setState('listening'); });
+    }
+  }
+
+  // the caller finished a turn: their bubble is final, and whatever she says next is a new bubble
+  closeCaller() {
+    if (!this.callerText.trim()) { this.callerText = ''; return; }
+    this.emit('caller', { turn: this.callerTurn, text: this.callerText.trim(), done: true });
+    this.callerText = ''; this.callerTurn++;
+    this.agentText = ''; this.agentTurn++;
+  }
+
+  closeAgent(cut) {
+    if (!this.agentText.trim()) return;
+    this.emit('agent', { turn: this.agentTurn, text: this.agentText.trim(), done: true, cut });
+  }
+
+  // ---------------------------------------------------------------- playback
+  play(data) {
+    const pcm = new Int16Array(b64.dec(data));
+    if (!pcm.length) return;
+    const buf = this.out.createBuffer(1, pcm.length, 24000);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+    const src = this.out.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.outGain);
+    const t = Math.max(this.nextAt, this.out.currentTime + 0.04);
+    src.start(t);
+    this.nextAt = t + buf.duration;
+    this.sources.add(src);
+    src.onended = () => {
+      this.sources.delete(src);
+      if (!this.sources.size) this.drained();
+    };
+    this.setState('speaking');
+  }
+
+  stopPlayback() {
+    for (const s of this.sources) { try { s.onended = null; s.stop(); } catch (_) { /* already stopped */ } }
+    this.sources.clear();
+    this.nextAt = 0;
+    this.drained();
+  }
+
+  drained() {
+    const cbs = this.waiters || [];
+    this.waiters = [];
+    cbs.forEach((f) => f());
+  }
+
+  afterPlayback(fn) {
+    if (!this.sources.size) { fn(); return; }
+    (this.waiters = this.waiters || []).push(fn);
+  }
+
+  outLevel() {
+    if (!this.outAn || !this.sources.size) return 0;
+    const a = new Float32Array(this.outAn.fftSize);
+    this.outAn.getFloatTimeDomainData(a);
+    let p = 0;
+    for (let i = 0; i < a.length; i++) { const v = Math.abs(a[i]); if (v > p) p = v; }
+    return p;
+  }
+
+  // ---------------------------------------------------------------- to Gemini
+  toolResult(id, name, response) {
+    this.pendingTools = Math.max(0, this.pendingTools - 1);
+    if (!this.ws || this.ws.readyState !== 1) return;
+    this.ws.send(JSON.stringify({ toolResponse: { functionResponses: [{ id, name, response }] } }));
+  }
+
+  setMuted(on) {
+    this.muted = on;
+    if (on && this.ready && this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+  }
+
+  // hang up once she has finished the sentence she is saying (at most `maxMs`)
+  hangUpAfterSpeech(reason, maxMs = 8000) {
+    let done = false;
+    const go = () => { if (!done) { done = true; this.finish(reason); } };
+    setTimeout(go, maxMs);
+    // the goodbye audio may still be on its way: wait for the turn to finish, then for the queue to drain
+    const check = () => {
+      if (done) return;
+      if (this.state !== 'speaking' && !this.sources.size) setTimeout(() => (this.sources.size ? this.afterPlayback(check) : go()), 600);
+      else this.afterPlayback(() => setTimeout(check, 300));
+    };
+    setTimeout(check, 400);
+  }
+
+  finish(reason, error = '') {
+    if (this.ended) return;
+    this.closeCaller(); this.closeAgent(false);
+    this.ended = true;
+    this.state = 'ended';
+    clearInterval(this.levelTimer);
+    try { this.stopPlayback(); } catch (_) { /* closing */ }
+    try { if (this.ws && this.ws.readyState <= 1) this.ws.close(1000); } catch (_) { /* closing */ }
+    try { this.micSrc && this.micSrc.disconnect(); this.micNode && this.micNode.disconnect(); } catch (_) { /* closing */ }
+    if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
+    setTimeout(() => { try { this.mic && this.mic.close(); this.out && this.out.close(); } catch (_) { /* closing */ } }, 200);
+    this.emit('state', { state: 'ended' });
+    this.emit('end', { reason, error });
+  }
+}
