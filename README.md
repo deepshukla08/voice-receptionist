@@ -71,8 +71,7 @@ Twilio Media Streams to the Live API, which is the next step for a real phone nu
 
 The browser side was tested in Chrome against a stand-in Gemini WebSocket (43 checks: setup handshake, mic chunk
 format and rate, playback, interruption and late transcript, tool round trips and cancellations, end of call, mute,
-dropped connections, refused starts, blocked mic, call limit, the setup page), and end to
-end against the real Gemini Live with a recorded caller as the microphone.
+dropped connections, refused starts, blocked mic, call limit, the setup page).
 
 Screenshots: [call](docs/screenshots/call.png), [setup](docs/screenshots/setup.png), [phone width](docs/screenshots/call-phone.png).
 Case study: [docs/case-study.md](docs/case-study.md).
