@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI receptionist demo</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>AI receptionist</h1>
+    <p class="sub" id="biz">Answers questions, books, moves and cancels appointments, and hands over to a person.</p>
+  </header>
+  <section class="phone" aria-label="Call">
+    <div class="bar">
+      <button id="start" class="primary" type="button">Start a call</button>
+      <button id="mic" type="button" disabled aria-pressed="false">🎙 Hold to talk</button>
+      <label class="tts"><input id="speak" type="checkbox" checked> Read replies aloud</label>
+    </div>
+    <ol id="log" class="log" aria-live="polite"></ol>
+    <form id="say" class="say" autocomplete="off">
+      <input id="text" name="text" placeholder="Type what the caller says…" aria-label="Caller says" disabled>
+      <button type="submit" disabled>Send</button>
+    </form>
+    <p id="status" class="status" role="status"></p>
+  </section>
+  <section class="demo" aria-labelledby="demo-h">
+    <h2 id="demo-h">Demo mode</h2>
+    <p class="sub">Plays a scripted caller through the real dialog engine (the keyless rule-based parser; no model is called).</p>
+    <div id="scripts" class="scripts"></div>
+  </section>
+  <p class="foot">Speech uses your browser's built-in Web Speech API: nothing is recorded by this page. Mic input works in
+    Chrome and Edge; typing works everywhere.</p>
+</main>
+</body>
+</html>
