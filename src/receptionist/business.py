@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import time
+from difflib import SequenceMatcher
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -50,17 +51,40 @@ class Business(BaseModel):
     def service(self, sid: str | None) -> Service | None:
         return next((s for s in self.services if s.id == sid), None)
 
-    def match_service(self, text: str) -> Service | None:
+    def match_service(self, text: str, loose: bool = False) -> Service | None:
+        """Exact name/alias first. With loose (we asked which service, or the caller is booking), also accept one
+        word that belongs to a single service, spelled exactly or nearly: speech-to-text often garbles the other word
+        ("sports match" -> sports massage, "massag" -> massage, "assesment" -> first assessment)."""
         t = text.lower()
         for s in self.services:  # longest alias first, so "sports massage" beats "session"
             for a in sorted([s.name, *s.aliases], key=len, reverse=True):
                 if _has(t, a):
                     return s
-        return None
+        if not loose:
+            return None
+        owners: dict[str, set[str]] = {}
+        for s in self.services:
+            for a in [s.name, *s.aliases]:
+                for w in re.findall(r"[a-z]+", a.lower()):
+                    owners.setdefault(w, set()).add(s.id)
+        keys = {w: next(iter(ids)) for w, ids in owners.items() if len(ids) == 1 and len(w) >= 5 and w not in _VAGUE}
+        hits: set[str] = set()
+        for word in re.findall(r"[a-z]+", t):
+            if len(word) < 5 or word in _VAGUE:
+                continue
+            for k, sid in keys.items():
+                if word == k or word.rstrip("s") == k or SequenceMatcher(None, word, k).ratio() >= 0.85:
+                    hits.add(sid)
+        return self.service(hits.pop()) if len(hits) == 1 else None
 
     def faq(self, text: str) -> str | None:
         t = text.lower()
         return next((f.answer for f in self.faqs if any(_has(t, k) for k in f.keywords)), None)
+
+
+# words too common in ordinary speech to pick a service on their own ("first thing Monday", "a new time")
+_VAGUE = frozenset({"first", "visit", "patient", "appointment", "session", "treatment", "please", "would", "there",
+                    "about", "thing", "today", "after", "later"})
 
 
 def _has(text: str, phrase: str) -> bool:

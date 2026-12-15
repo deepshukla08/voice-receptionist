@@ -46,6 +46,8 @@ _CHAT = {
     "how": r"how are (you|u)|how's it going|how are things|how do you do",
     "who": (r"who (is this|are you|am i (talking|speaking) to)|are you (a |an )?(robot|bot|ai|real|human|person)"
             r"|(are you|is this) (the |a )?(receptionist|reception|front desk|clinic)( (at|of|for|from))?"),
+    "fine": (r"(i'?m|im|i am) (good|fine|great|well|ok(ay)?|alright|all right|doing (good|well|fine|great|ok(ay)?))"
+             r"|(doing|all) (good|well|fine|great)|not bad|good thanks|fine thanks"),
     "thanks": r"thanks|thank you|cheers",
     "hi": r"hello|hi|hey|hiya|good (morning|afternoon|evening)|what'?s up|wassup|namaste",
 }
@@ -59,8 +61,10 @@ SMALL_TALK = {
     "who": ("I'm the AI receptionist for {name}. I can book, move or cancel appointments and answer questions about "
             "the clinic. What do you need?"),
     "thanks": "You're welcome. Is there anything I can help you with?",
+    "fine": "Glad to hear it. How can I help you today?",
 }
 SMALL_TALK_MIDCALL = {"hi": "Hi, I'm here.", "how": "I'm well, thank you.", "hear": "Yes, I can hear you.",
+                      "fine": "Glad to hear it.",
                       "who": "I'm the clinic's AI receptionist.", "thanks": "You're welcome."}
 
 
@@ -158,6 +162,9 @@ class Receptionist:
             if answer:
                 call.misses = 0
                 return answer + " Is there anything else I can help with?"
+            if p.name:                      # "I am Deep": a person introducing themselves, not a confusing request
+                call.misses = 0
+                return f"Nice to meet you, {p.name.split()[0]}. How can I help you today?"
             call.misses += 1
             if call.misses == 1:
                 return ("Sorry, I didn't quite get that. I can book, move or cancel an appointment, or answer questions "

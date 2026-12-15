@@ -65,8 +65,15 @@ _NO = re.compile(r"^\W*(no|nope|nah|not really|wrong|that'?s wrong)\b", re.I)
 _HUMAN = re.compile(r"\b(human|real person|someone|somebody|receptionist|staff|operator|talk to (a|the) (person|team|doctor|therapist))\b", re.I)
 _W = r"[^\W\d_][^\W\d_'-]*(?:['-][^\W\d_]+)*"   # one word of letters in any script (Øberg, Inês, O'Neil)
 _NAME = re.compile(rf"\b(?:my name is|name'?s|this is|i am|i'm|it'?s)\s+({_W}(?:\s+{_W}){{0,2}})", re.I)
-_NOT_NAME = re.compile(r"^(calling|looking|trying|wondering|hoping|here|not|just|so|sorry|fine|free|available|interested)\b", re.I)
-_BARE_NAME = re.compile(rf"{_W}(?:\s+{_W}){{0,2}}\.?")
+_NOT_NAME = re.compile(
+    r"^(calling|looking|trying|wondering|hoping|here|not|just|so|sorry|fine|free|available|interested|good|great|well"
+    r"|ok|okay|alright|doing|done|ready|sure|glad|happy|back|going|thinking|having|feeling|still|also|actually|really"
+    r"|very|pretty|quite|in|at|on|the|a|an|after|from|with|booked|booking|new|late|running|sick|injured|hurt|tired)\b",
+    re.I)
+_NAME_STOP = re.compile(
+    r"from|and|here|calling|speaking|i|i'm|im|want|wanted|would|need|please|so|but|to|for|again|by|the|a|an|is|was"
+    r"|just|would|like|looking|trying|my|with|about|on|at", re.I)
+_BARE_NAME =re.compile(rf"{_W}(?:\s+{_W}){{0,2}}\.?")
 _ORDINAL = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "last": 3}
 
 
@@ -106,7 +113,7 @@ class RuleNLU:
             p["intent"] = "no"
         elif self.biz.faq(low):
             p["intent"] = "faq"
-        svc = self.biz.match_service(low)
+        svc = self.biz.match_service(low, loose=ctx.expecting == "service" or p.get("intent") == "book")
         if svc:
             p["service"] = svc.id
         d = parse_date(low, ctx.today)
@@ -124,7 +131,12 @@ class RuleNLU:
                 break
         m2 = _NAME.search(t)
         if m2 and not _NOT_NAME.match(m2[1]):
-            p["name"] = m2[1]
+            words: list[str] = []
+            for w in m2[1].split():      # "this is Deep from Pune", "I'm Deep and I want ..." -> "Deep"
+                if _NAME_STOP.fullmatch(w):
+                    break
+                words.append(w)
+            p["name"] = " ".join(words)
         elif ctx.expecting in ("name", "ref") and "intent" not in p and "ref" not in p and _BARE_NAME.fullmatch(t):
             p["name"] = t.rstrip(".")
         try:

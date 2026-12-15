@@ -171,3 +171,44 @@ def test_real_call_from_the_owner(rec):
     assert r[4].startswith("What time on Monday?")
     assert r[5].startswith("Can I have your name"), r[5]
     assert c.at is not None and (c.at.hour, c.at.minute) == (9, 30)
+
+
+def test_second_real_call_from_the_owner(rec):
+    """Second real call: a bare introduction, Hindi-English mix, and speech-to-text hearing "sports match"."""
+    c, r = talk(rec, ["hello", "I am Deep", "ab main would like to book an appointment please",
+                      "I would like to book a sports match please"])
+    assert r[0].startswith("Hi there")
+    assert r[1] == "Nice to meet you, Deep. How can I help you today?"
+    assert r[2].startswith("Which appointment would you like")
+    assert c.service == "massage" and r[3].startswith("Which day"), r[3]
+    assert c.name == "Deep"
+
+
+@pytest.mark.parametrize("said,service", [
+    ("sports match", "massage"), ("a massag please", "massage"), ("the assesment", "assessment"),
+    ("follow up please", "followup"), ("consultation", "assessment"), ("sports", "massage"),
+])
+def test_garbled_service_names_are_understood_when_asked(rec, said, service):
+    c, r = talk(rec, ["I'd like to book an appointment", said])
+    assert c.service == service, r
+
+
+@pytest.mark.parametrize("said", ["first thing Monday please", "I want an appointment", "sometime later"])
+def test_common_words_do_not_pick_a_service(rec, said):
+    c, _ = talk(rec, ["I'd like to book an appointment", said])
+    assert c.service is None
+
+
+@pytest.mark.parametrize("said,name", [
+    ("I am Deep", "Deep"), ("this is Deep from Pune", "Deep"), ("hi, my name is Deep Shukla", "Deep Shukla"),
+    ("I'm Deep and I want to book", "Deep"),
+])
+def test_introductions(rec, said, name):
+    c, _ = talk(rec, [said])
+    assert c.name == name
+
+
+@pytest.mark.parametrize("said", ["I'm good", "I'm fine thanks", "not bad", "I am okay", "I'm doing well"])
+def test_how_are_you_answers_are_not_names(rec, said):
+    c, r = talk(rec, [said])
+    assert c.name is None and r[0].startswith("Glad to hear it"), r
