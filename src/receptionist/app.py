@@ -206,7 +206,12 @@ def create_app(biz: business.Business | None = None, db_path: str | None = None,
                 return JSONResponse({"detail": "Upload size unknown."}, status_code=411)
             if int(length) > MAX_UPLOAD_BYTES:
                 return JSONResponse({"detail": "The upload is too large (25 MB at most)."}, status_code=413)
-        return await call_next(request)
+        response = await call_next(request)
+        if request.method == "GET" and (request.url.path.startswith("/static/") or request.url.path in ("/", "/setup", "/call")):
+            # the pages and their files change together: make browsers check for a newer copy every time (they still
+            # get a quick "not modified" when nothing changed), so an old stylesheet is never mixed with a new page
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     @app.get("/")
     def index() -> FileResponse:

@@ -31,6 +31,8 @@ def test_health_and_pages(client):
     for f in ("app.css", "common.js", "home.js", "setup.js", "call.js", "live.js", "mic-worklet.js"):
         assert client.get("/static/" + f).status_code == 200, f
     assert client.get("/static/voice.js").status_code == 404   # the old browser speech pipeline is gone
+    assert client.get("/static/app.css").headers["cache-control"] == "no-cache"   # never an old stylesheet with a new page
+    assert client.get("/").headers["cache-control"] == "no-cache"
 
 
 def test_page_is_not_cross_origin_isolated(client):
