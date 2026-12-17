@@ -1,4 +1,4 @@
-"""Phone adapter interface, with a Twilio implementation that is ready but not wired to an account.
+"""Twilio phone adapter, ready but not wired to an account.
 
 A phone platform calls us on each turn; we answer with instructions. For Twilio that is TwiML:
   incoming call -> <Say> greeting inside <Gather input="speech" action="/twilio/gather">
@@ -11,14 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-from typing import Protocol
 from xml.sax.saxutils import escape, quoteattr
-
-
-class PhoneAdapter(Protocol):
-    def greeting(self, text: str) -> str: ...
-    def turn(self, text: str, ended: bool, handoff: bool) -> str: ...
-    def verify(self, url: str, params: dict[str, str], signature: str | None) -> bool: ...
 
 
 class TwilioAdapter:
